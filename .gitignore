@@ -67,5 +67,9 @@ desktop.ini
 output/
 data/
 
+# Track bundled package data assets explicitly
+!src/hlsgrits/data/
+!src/hlsgrits/data/**
+
 # Ruff
 .ruff_cache/
