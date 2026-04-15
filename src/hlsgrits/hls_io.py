@@ -354,7 +354,7 @@ def open_or_create_zarr_store(
         "min_valid_pixels": min_valid,
         "cloud_mask_flags": cloud_mask_flags,
         "hls_products": products,
-        "spatial_resolution": int(res),
+        "spatial_resolution": int(abs(spatial_meta.transform.a)),  # pixel size in metres
         "hlsgrits_version": __version__,
     }
     if not store.attrs:
