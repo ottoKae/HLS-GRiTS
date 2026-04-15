@@ -1,0 +1,58 @@
+# HLS-GRiTS-core configuration (WKT ROI example)
+# -----------------------------------------------
+# This config auto-detects MGRS tiles from a WKT polygon.
+# Replace the WKT below with your area of interest.
+
+roi:
+  # WKT polygon in EPSG:4326 (lon/lat)
+  wkt: "POLYGON((116.3 39.7, 116.7 39.7, 116.7 40.1, 116.3 40.1, 116.3 39.7))"
+  # Maximum scene-level cloud cover for CMR pre-filtering (0–100)
+  search_cloud_cover_max: 70
+
+time:
+  # Mode A — full archive from HLS availability to end of year
+  # full: 2024
+  # Mode B — specific years (all months)
+  years: [2023, 2024]
+  # Optional month filter (uncomment to limit to summer months only)
+  # months: [6, 7, 8, 9]
+
+output:
+  base_dir: "D:/output/HLS"
+  formats:
+    cog: true
+    zarr: true
+    preview: false      # optional RGB quicklook PNG (not yet implemented)
+  cog_block_size: 512
+  zarr_chunks:
+    time: 1
+    y: 1024
+    x: 1024
+  disk_warn_gb: 50.0    # warn if free space drops below this threshold
+
+processing:
+  products: [HLSL30, HLSS30]
+  composite_method: "median"    # median | mean | max_ndvi
+  min_valid_pixels: 3
+  cloud_mask_flags: [0, 1]      # 0=clear land, 1=water
+  spectral_bands: [B02, B03, B04, B05, B06, B07]
+  indices: [NDVI, EVI, NDWI, NDBI, NBR]
+  apply_scale_factor: true      # multiply raw int16 by 0.0001 → reflectance [0,1]
+  zarr_time_fix:
+    enabled: true
+    create_backup: true
+    backup_dir: null             # null = place backup alongside the Zarr store
+
+parallel:
+  enabled: true
+  max_workers: 4
+
+memory:
+  max_memory_gb: "auto"         # "auto" = detect via psutil; or set a number e.g. 16
+  batch_strategy: "auto"        # auto | yearly | quarterly | monthly
+
+logging:
+  file_level: "DEBUG"
+  console_level: "WARNING"
+  suppress_third_party: true
+  log_file: "./logs/hlsgrits_{timestamp}.log"

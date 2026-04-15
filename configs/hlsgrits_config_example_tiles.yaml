@@ -1,0 +1,53 @@
+# HLS-GRiTS-core configuration (manual MGRS tile list example)
+# -------------------------------------------------------------
+# Faster startup: specify MGRS tiles explicitly, no WKT intersection needed.
+
+roi:
+  # Explicit MGRS tile IDs (faster than auto-detection from WKT)
+  manual_mgrs_tiles: ["50SKE", "50SKF"]
+  search_cloud_cover_max: 70
+
+time:
+  # Specific years — process only summer months
+  years: [2023, 2024]
+  months: [6, 7, 8, 9]
+
+output:
+  base_dir: "D:/output/HLS"
+  formats:
+    cog: true
+    zarr: true
+    preview: false
+  cog_block_size: 512
+  zarr_chunks:
+    time: 1
+    y: 1024
+    x: 1024
+  disk_warn_gb: 50.0
+
+processing:
+  products: [HLSL30, HLSS30]
+  composite_method: "median"
+  min_valid_pixels: 3
+  cloud_mask_flags: [0, 1]
+  spectral_bands: [B02, B03, B04, B05, B06, B07]
+  indices: [NDVI, EVI, NDWI, NDBI, NBR]
+  apply_scale_factor: true
+  zarr_time_fix:
+    enabled: true
+    create_backup: true
+    backup_dir: null
+
+parallel:
+  enabled: false      # serial mode for small tile lists
+  max_workers: 2
+
+memory:
+  max_memory_gb: "auto"
+  batch_strategy: "auto"
+
+logging:
+  file_level: "DEBUG"
+  console_level: "WARNING"
+  suppress_third_party: true
+  log_file: "./logs/hlsgrits_{timestamp}.log"

@@ -1,0 +1,341 @@
+"""
+MGRS tile geometry utilities
+
+Provides tile lookup functions for the MGRS (Military Grid Reference System) grid
+used by HLS products. Tile metadata is served from a pre-built parquet LUT bundled
+with the package. If the LUT is absent, a lightweight fallback using the `mgrs`
+and `pyproj` libraries is used to compute the required values on-the-fly.
+
+Parquet LUT columns:
+    tile_id      - MGRS 5-character ID (e.g. "50SKE")
+    epsg         - UTM EPSG code (e.g. 32650)
+    ul_easting   - Upper-left corner easting  (UTM metres, pixel-outer edge)
+    ul_northing  - Upper-left corner northing (UTM metres, pixel-outer edge)
+    min_lon      - Bounding box west  (WGS84 degrees)
+    max_lon      - Bounding box east  (WGS84 degrees)
+    min_lat      - Bounding box south (WGS84 degrees)
+    max_lat      - Bounding box north (WGS84 degrees)
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+import pandas as pd
+
+from hlsgrits.logger_config import get_logger
+
+logger = get_logger(__name__)
+
+# HLS tile size: 3660 × 3660 pixels at 30 m → 109 800 m per side
+HLS_TILE_SIZE_M: int = 3660 * 30   # 109 800 m
+HLS_PIXEL_SIZE_M: float = 30.0
+
+_LUT_PATH = Path(__file__).parent / "data" / "mgrs_grid.parquet"
+
+
+# ---------------------------------------------------------------------------
+# LUT loading
+# ---------------------------------------------------------------------------
+
+@lru_cache(maxsize=1)
+def _load_lut() -> pd.DataFrame:
+    """
+    Load the MGRS grid parquet LUT.
+
+    Returns a DataFrame indexed by 'tile_id'. Falls back gracefully when the
+    LUT file is absent (the on-demand lookup functions still work via mgrs +
+    pyproj but will be slower).
+    """
+    if _LUT_PATH.exists():
+        df = pd.read_parquet(_LUT_PATH)
+        df = df.set_index("tile_id")
+        logger.debug("MGRS LUT loaded: %d tiles", len(df))
+        return df
+
+    logger.warning(
+        "MGRS grid LUT not found at %s. "
+        "Tile lookups will fall back to on-demand computation via mgrs/pyproj.",
+        _LUT_PATH,
+    )
+    return pd.DataFrame()   # empty → triggers on-demand fallback
+
+
+# ---------------------------------------------------------------------------
+# On-demand fallback helpers
+# ---------------------------------------------------------------------------
+
+def _compute_tile_meta(tile_id: str) -> dict:
+    """
+    Compute spatial metadata for a single MGRS tile using the `mgrs` library.
+
+    The MGRS tile lower-left corner is obtained by converting the 100 km grid
+    reference to UTM, then the upper-left is derived by adding the tile extent.
+
+    Args:
+        tile_id: Five-character MGRS tile ID (e.g. "50SKE")
+
+    Returns:
+        dict with keys: epsg, ul_easting, ul_northing,
+                        min_lon, max_lon, min_lat, max_lat
+    """
+    import mgrs as mgrs_lib
+    from pyproj import CRS, Transformer
+
+    m = mgrs_lib.MGRS()
+
+    # Convert tile centre (using 55 km offset into the 100 km grid square)
+    # to get the UTM zone and hemisphere
+    # Tile lower-left = zone + band + 100km square + "00000 00000" (SW corner)
+    # mgrs.MGRSToUTM requires the full MGRS string; for a tile we use the
+    # 5-char tile ID padded to 100-km precision.
+    try:
+        zone_num, hemi, easting, northing = m.MGRSToUTM(tile_id + "0000000000")
+    except Exception as e:
+        raise ValueError(f"Cannot convert MGRS tile '{tile_id}' to UTM: {e}") from e
+
+    # Build UTM CRS
+    if hemi == "N":
+        epsg = 32600 + zone_num
+    else:
+        epsg = 32700 + zone_num
+
+    utm_crs = CRS.from_epsg(epsg)
+    wgs84_crs = CRS.from_epsg(4326)
+
+    # Lower-left corner of the 100 km grid square
+    ll_e = easting
+    ll_n = northing
+
+    # HLS tiles align to the 100 km MGRS grid: ul = ll + tile_height
+    ul_e = ll_e
+    ul_n = ll_n + HLS_TILE_SIZE_M
+
+    # Bounding box in WGS84
+    transformer = Transformer.from_crs(utm_crs, wgs84_crs, always_xy=True)
+    corners_e = [ll_e, ll_e + HLS_TILE_SIZE_M,
+                 ll_e + HLS_TILE_SIZE_M, ll_e]
+    corners_n = [ll_n, ll_n, ul_n, ul_n]
+    lons, lats = transformer.transform(corners_e, corners_n)
+
+    return {
+        "epsg": epsg,
+        "ul_easting": ul_e,
+        "ul_northing": ul_n,
+        "min_lon": float(np.min(lons)),
+        "max_lon": float(np.max(lons)),
+        "min_lat": float(np.min(lats)),
+        "max_lat": float(np.max(lats)),
+    }
+
+
+def _get_tile_row(tile_id: str) -> dict:
+    """
+    Get metadata row for a tile, using LUT if available, on-demand otherwise.
+    """
+    lut = _load_lut()
+    if not lut.empty and tile_id in lut.index:
+        return lut.loc[tile_id].to_dict()
+
+    # Fallback: compute on-the-fly
+    logger.debug("Computing metadata on-demand for tile %s", tile_id)
+    return _compute_tile_meta(tile_id)
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+def tile_bbox_wgs84(tile_id: str) -> tuple[float, float, float, float]:
+    """
+    Return WGS84 bounding box for an MGRS tile.
+
+    Args:
+        tile_id: Five-character MGRS tile ID (e.g. "50SKE")
+
+    Returns:
+        (min_lon, min_lat, max_lon, max_lat) in decimal degrees
+    """
+    meta = _get_tile_row(tile_id)
+    return (
+        meta["min_lon"],
+        meta["min_lat"],
+        meta["max_lon"],
+        meta["max_lat"],
+    )
+
+
+def tile_utm_epsg(tile_id: str) -> int:
+    """
+    Return UTM EPSG code for an MGRS tile.
+
+    Args:
+        tile_id: Five-character MGRS tile ID (e.g. "50SKE")
+
+    Returns:
+        EPSG integer (e.g. 32650 for UTM zone 50N)
+    """
+    return int(_get_tile_row(tile_id)["epsg"])
+
+
+def tile_affine_transform(tile_id: str, res: float = HLS_PIXEL_SIZE_M):
+    """
+    Return rasterio Affine transform for the upper-left corner of an MGRS tile.
+
+    The transform maps pixel (col=0, row=0) to the upper-left outer edge
+    of the tile, consistent with the HLS product specification.
+
+    Args:
+        tile_id: Five-character MGRS tile ID (e.g. "50SKE")
+        res: Pixel size in metres (default 30.0 for HLS)
+
+    Returns:
+        affine.Affine transform object
+    """
+    from affine import Affine
+
+    meta = _get_tile_row(tile_id)
+    ul_x = meta["ul_easting"]
+    ul_y = meta["ul_northing"]
+    return Affine(res, 0.0, ul_x, 0.0, -res, ul_y)
+
+
+def tile_ul_coords(tile_id: str) -> tuple[float, float]:
+    """
+    Return upper-left corner coordinates (easting, northing) in UTM metres.
+
+    Args:
+        tile_id: Five-character MGRS tile ID
+
+    Returns:
+        (ul_easting, ul_northing) in UTM metres
+    """
+    meta = _get_tile_row(tile_id)
+    return float(meta["ul_easting"]), float(meta["ul_northing"])
+
+
+def get_tiles_for_wkt(wkt_str: str) -> list[str]:
+    """
+    Return MGRS tile IDs whose bounding box intersects a WKT polygon.
+
+    Requires the bundled MGRS grid LUT. Falls back to an empty list with a
+    warning if the LUT is not present.
+
+    Args:
+        wkt_str: WKT polygon string in EPSG:4326
+
+    Returns:
+        Sorted list of intersecting MGRS tile IDs
+    """
+    from shapely import wkt as shapely_wkt
+    from shapely.geometry import box
+
+    lut = _load_lut()
+    if lut.empty:
+        logger.error(
+            "MGRS grid LUT is required for WKT-based tile detection but was not found at %s. "
+            "Generate it once by calling: python -c \"from hlsgrits.mgrs_tile_data import build_mgrs_lut; build_mgrs_lut()\" "
+            "Or specify tiles manually via 'roi.manual_mgrs_tiles' in the config to skip LUT lookup.",
+            _LUT_PATH,
+        )
+        return []
+
+    try:
+        roi = shapely_wkt.loads(wkt_str)
+    except Exception as e:
+        raise ValueError(f"Invalid WKT geometry: {e}") from e
+
+    matching = []
+    for tile_id, row in lut.iterrows():
+        tile_box = box(row["min_lon"], row["min_lat"], row["max_lon"], row["max_lat"])
+        if roi.intersects(tile_box):
+            matching.append(tile_id)
+
+    logger.info("Found %d MGRS tiles intersecting WKT region", len(matching))
+    return sorted(matching)
+
+
+def build_mgrs_lut(
+    output_path: Optional[Path] = None,
+    tile_ids: Optional[list[str]] = None,
+) -> pd.DataFrame:
+    """
+    Build (or rebuild) the MGRS grid parquet LUT.
+
+    This function can be used to generate the bundled parquet file from scratch
+    using the `mgrs` and `pyproj` libraries. It is normally called once after
+    package installation:
+
+        python -c "from hlsgrits.mgrs_tile_data import build_mgrs_lut; build_mgrs_lut()"
+
+    Args:
+        output_path: Where to write the parquet file.
+            Defaults to the bundled data path (src/hlsgrits/data/mgrs_grid.parquet).
+        tile_ids: Optional list of tile IDs to include. If None, generates the
+            full global MGRS grid (all UTM zones, all 100 km tiles).
+
+    Returns:
+        DataFrame with tile metadata.
+
+    Note:
+        Generating the full global grid (~60 000 tiles) takes several minutes.
+        For development/testing, pass a short list of tile_ids.
+    """
+    import mgrs as mgrs_lib
+    from pyproj import Transformer, CRS
+
+    if output_path is None:
+        output_path = _LUT_PATH
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if tile_ids is None:
+        tile_ids = _enumerate_all_mgrs_tiles()
+        logger.info("Generating full MGRS LUT for %d tiles...", len(tile_ids))
+    else:
+        logger.info("Generating MGRS LUT for %d specified tiles...", len(tile_ids))
+
+    records = []
+    m = mgrs_lib.MGRS()
+    wgs84 = CRS.from_epsg(4326)
+
+    for tile_id in tile_ids:
+        try:
+            meta = _compute_tile_meta(tile_id)
+            records.append({"tile_id": tile_id, **meta})
+        except Exception as e:
+            logger.warning("Skipping tile %s: %s", tile_id, e)
+
+    df = pd.DataFrame(records)
+    df.to_parquet(str(output_path), index=False)
+    logger.info("MGRS LUT written: %s (%d tiles)", output_path, len(df))
+    return df
+
+
+def _enumerate_all_mgrs_tiles() -> list[str]:
+    """
+    Enumerate all valid MGRS 100-km tile IDs in the UTM grid zones 1–60.
+
+    MGRS latitude bands: C–X (excluding I and O), 8 degrees each.
+    100-km grid square letters: columns A–Z (skip I,O), rows A–V (skip I,O).
+    """
+    # Latitude band letters (C to X, excluding I and O)
+    lat_bands = [c for c in "CDEFGHJKLMNPQRSTUVWX"]
+
+    # 100 km square column letters (A–H, J–N, P–Z) — 8 per zone
+    col_letters = [c for c in "ABCDEFGHJKLMNPQRSTUVWXYZ" if c not in "IO"]
+    # Only 8 columns fit in each UTM zone; the set cycles with zone parity
+    # This is an approximation — actual valid squares depend on zone and band.
+    # We enumerate all zone/band/square combos; invalid ones are filtered by
+    # the mgrs library when _compute_tile_meta is called.
+
+    tiles = []
+    for zone in range(1, 61):
+        for band in lat_bands:
+            for col in col_letters:
+                for row in [c for c in "ABCDEFGHJKLMNPQRSTUV" if c not in "IO"]:
+                    tiles.append(f"{zone:02d}{band}{col}{row}")
+
+    return tiles

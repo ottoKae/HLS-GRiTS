@@ -1,0 +1,185 @@
+# =============================================================================
+# HLS-GRiTS-core Configuration — Papua New Guinea, East New Britain
+# =============================================================================
+#
+# Region: East New Britain Island, PNG
+# Pairs with: S1-GRiTS-core/config/s1grits_config_PNG.yaml
+#             (same WKT polygon, same target years/months)
+#
+# Output: Monthly HLS optical composites (COG + Zarr), one per MGRS tile
+#   - Spectral bands : B02 B03 B04 B05 B06 B07 (30 m)
+#   - Indices        : NDVI EVI NDWI NDBI NBR
+#   - Composite      : median (cloud-masked via Fmask)
+#   - Cloud filter   : Fmask flags 0=clear, 1=water
+# =============================================================================
+
+
+# =============================================================================
+# ROI — Region of Interest
+#   Mode A [wkt]    : auto-detect MGRS tiles intersecting the polygon
+#   Mode B [manual] : explicit tile list (faster, no geometry needed)
+# =============================================================================
+roi:
+  # --- Mode A: WKT polygon (EPSG:4326) ---
+  # East New Britain Island — same footprint as S1 config (3)
+  wkt: "POLYGON ((155.2106 -6.3128, 154.7345 -5.9189, 154.7092 -5.4069, 155.0658 -5.5411, 155.4547 -6.1461, 155.8192 -6.3628, 155.9467 -6.7658, 155.7068 -6.8809, 155.34 -6.7285, 155.1575 -6.5225, 155.2106 -6.3128))"
+
+  # --- Mode B: explicit tile list (uncomment to skip WKT intersection) ---
+  # manual_mgrs_tiles:
+  #   - "56LNL"
+  #   - "56LNM"
+  #   - "56LML"
+  #   - "56LMM"
+
+  # CMR pre-filter: discard granules with cloud cover > threshold (0-100).
+  # This is a scene-level pre-filter; pixel-level masking uses Fmask below.
+  # Keep this generous (70-80) to avoid excluding partially clear scenes.
+  search_cloud_cover_max: 70
+
+
+# =============================================================================
+# TIME — date range to process
+#   Mode A [full]  : full archive from HLS start (2013-04) to end of full year
+#   Mode B [years] : specific years, optionally filtered to selected months
+# =============================================================================
+time:
+  # --- Mode B: specific years ---
+  # Same target years as the paired S1 config
+  years: [2017, 2021, 2026]
+  months: [6]        # June only — dry season for East New Britain
+
+
+# =============================================================================
+# OUTPUT
+# =============================================================================
+output:
+  # Root output directory
+  # Structure created automatically:
+  #   {base_dir}/{MGRS_tile}/cog/   — monthly COG files
+  #   {base_dir}/{MGRS_tile}/zarr/  — Zarr time-series store
+  base_dir: "D:/QGIS/hlsgrits-dataset/PNG_EastNewBritain"
+
+  # Output formats
+  formats:
+    cog: true      # monthly COG (QGIS-ready, DEFLATE-compressed)
+    zarr: true     # Zarr time-series (required for incremental updates)
+    preview: false # PNG RGB quicklook (not yet implemented)
+
+  # COG internal tile block size (pixels); 512 is recommended for COG
+  cog_block_size: 512
+
+  # Zarr chunk shape (time=1 enables fast random monthly access)
+  zarr_chunks:
+    time: 1
+    y: 1024
+    x: 1024
+
+  # Warn if available disk space on the output volume drops below this (GB)
+  disk_warn_gb: 50.0
+
+
+# =============================================================================
+# PROCESSING
+# =============================================================================
+processing:
+  # HLS products to include in each monthly composite
+  # HLSL30: Landsat 8/9 (available from 2013-04, ~16-day revisit)
+  # HLSS30: Sentinel-2A/2B (available from 2015-11, ~5-day revisit)
+  # Using both maximises clear observations per month
+  products: [HLSL30, HLSS30]
+
+  # Monthly compositing method
+  # "median"   : robust to remaining cloud/shadow artefacts (recommended)
+  # "mean"     : suitable when data is clean and observations are plentiful
+  # "max_ndvi" : best-pixel composite by maximum NDVI per pixel
+  composite_method: "median"
+
+  # Minimum valid (cloud-free) observations required per pixel.
+  # Pixels with fewer clear observations → NaN in output.
+  # 3 is a reasonable minimum given ~6-10 L30+S30 passes per month.
+  min_valid_pixels: 3
+
+  # Fmask quality flags considered as valid (clear) pixels:
+  #   0 = clear land
+  #   1 = water
+  #   2 = cloud shadow  (excluded)
+  #   3 = snow/ice      (excluded — tropical region)
+  #   4 = cloud         (excluded)
+  #   5 = adjacent cloud (excluded)
+  cloud_mask_flags: [0, 1]
+
+  # Spectral bands to composite and write to output
+  # Band name mapping (same logical names for L30 and S30):
+  #   B02 = Blue,  B03 = Green, B04 = Red
+  #   B05 = NIR    (S30: B8A,   L30: B05)
+  #   B06 = SWIR-1 (S30: B11,   L30: B06)
+  #   B07 = SWIR-2 (S30: B12,   L30: B07)
+  spectral_bands: [B02, B03, B04, B05, B06, B07]
+
+  # Spectral indices computed from the composited reflectance bands
+  #   NDVI : (NIR-Red)  / (NIR+Red)   — vegetation greenness
+  #   EVI  : 2.5*(NIR-Red) / (NIR+6*Red-7.5*Blue+1) — enhanced vegetation
+  #   NDWI : (Green-NIR) / (Green+NIR) — open water
+  #   NDBI : (SWIR1-NIR) / (SWIR1+NIR) — built-up / bare soil
+  #   NBR  : (NIR-SWIR2) / (NIR+SWIR2) — burn severity
+  indices: [NDVI, EVI, NDWI, NDBI, NBR]
+
+  # Apply HLS scale factor (0.0001) to convert raw int16 → reflectance [0,1]
+  apply_scale_factor: true
+
+  # Zarr time-dimension ordering fix
+  # Incremental runs may append time slices out of order; this sorts them.
+  zarr_time_fix:
+    enabled: true
+    create_backup: true     # recommended: keep a backup before reordering
+    backup_dir: null        # null = timestamped sibling directory
+
+
+# =============================================================================
+# PARALLEL PROCESSING
+# =============================================================================
+parallel:
+  # Enable multi-tile parallelism (one worker process per MGRS tile)
+  # East New Britain covers ~7 tiles — parallel processing is beneficial.
+  enabled: true
+
+  # Number of parallel worker processes
+  # Recommended by RAM:
+  #   <= 16 GB : 1-2
+  #      32 GB : 2-3   (recommended: 2)
+  #   >= 64 GB : 4-6
+  max_workers: 2
+
+
+# =============================================================================
+# MEMORY MANAGEMENT
+# =============================================================================
+memory:
+  # Maximum RAM budget
+  # "auto" : detect available memory and decide automatically (recommended)
+  # Number : explicit cap in GB (e.g. 16)
+  max_memory_gb: "auto"
+
+  # Batch strategy (controls how many months are loaded into RAM at once)
+  # "auto"      : chosen based on available memory (recommended)
+  # "yearly"    : one year per batch (requires >= 32 GB)
+  # "quarterly" : one quarter per batch (requires >= 16 GB)
+  # "monthly"   : one month per batch (conservative, works with 8 GB)
+  batch_strategy: "auto"
+
+
+# =============================================================================
+# LOGGING
+# =============================================================================
+logging:
+  # Detailed log written to file (use DEBUG for troubleshooting)
+  file_level: "DEBUG"
+
+  # Console output level (keep WARNING or above to reduce terminal noise)
+  console_level: "WARNING"
+
+  # Suppress verbose output from rasterio, earthaccess, etc.
+  suppress_third_party: true
+
+  # Log file path; {timestamp} is replaced with YYYYMMDD_HHMMSS at runtime
+  log_file: "./logs/hlsgrits_{timestamp}.log"
