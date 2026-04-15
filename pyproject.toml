@@ -6,9 +6,25 @@ build-backend = "hatchling.build"
 name = "hls-grits-core"
 dynamic = ["version"]
 description = "Monthly HLS (Harmonized Landsat Sentinel-2) composites as COG + Zarr per MGRS tile"
+readme = "README.md"
 requires-python = ">=3.12"
-authors = [{ name = "GRiTS Team" }]
+license = "Apache-2.0"
+authors = [
+    {name = "ottoKae"},
+]
+maintainers = [
+    {name = "ottoKae"},
+]
 keywords = ["HLS", "Sentinel-2", "Landsat", "remote sensing", "Zarr", "COG", "MGRS"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: GIS",
+    "Topic :: Scientific/Engineering :: Image Processing",
+    "Topic :: Scientific/Engineering :: Atmospheric Science",
+]
 
 dependencies = [
     # NASA data access
@@ -19,6 +35,7 @@ dependencies = [
     "rio-cogeo>=4.0.0",
     "pyproj>=3.6.0",
     "shapely>=2.0.0",
+    "affine>=2.4.0",
 
     # Array processing
     "numpy>=1.26.0",
@@ -58,6 +75,11 @@ dev = [
     "pre-commit",
 ]
 
+[project.urls]
+Homepage = "https://github.com/ottoKae/HLS-GRiTS"
+Repository = "https://github.com/ottoKae/HLS-GRiTS"
+Issues = "https://github.com/ottoKae/HLS-GRiTS/issues"
+
 [project.scripts]
 hlsgrits = "hlsgrits.cli:main"
 
@@ -70,3 +92,4 @@ packages = ["src/hlsgrits"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+
