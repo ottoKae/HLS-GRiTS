@@ -31,6 +31,7 @@ COG naming: {TILE}_HLS_Monthly_FUSED_{YYYY-MM}.tif
 from __future__ import annotations
 
 import io
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -42,7 +43,8 @@ import rasterio
 from rasterio.transform import Affine
 import zarr
 
-from hlsgrits.cloud_mask import make_valid_mask, DEFAULT_VALID_FLAGS
+from hlsgrits.canonical_catalog import make_grid_id, GRID_ID_VERSION, normalize_catalog_record, upsert_catalog
+from hlsgrits.cloud_mask import make_valid_mask, make_valid_mask_from_config, DEFAULT_VALID_FLAGS
 from hlsgrits.compositing import composite_observation_stack, count_valid_obs
 from hlsgrits.hls_search import HLSGranule, HLS_BAND_ALIAS
 from hlsgrits.indices import compute_all_indices
@@ -50,6 +52,146 @@ from hlsgrits.logger_config import get_logger
 from hlsgrits.mgrs_tile_data import tile_affine_transform, tile_utm_epsg
 
 logger = get_logger(__name__)
+
+# ---------------------------------------------------------------------------
+# S3 session management (LP DAAC direct access)
+# ---------------------------------------------------------------------------
+
+_s3_lock = threading.Lock()
+_s3fs_session: Any = None
+_s3fs_expiry: float = 0.0
+_S3_SESSION_TTL = 3500  # Refresh 100s before 1h expiry
+
+
+def _get_s3fs() -> Any:
+    """
+    Return a cached s3fs.S3FileSystem with valid NASA LP DAAC credentials.
+
+    Thread-safe: uses a lock with double-checked locking to prevent concurrent
+    credential requests from multiple scene/band download threads.
+
+    Credentials are obtained directly via earthaccess auth.get_s3_credentials()
+    using the correct DAAC short-name "LPDAAC", then cached for ~1 hour.
+
+    Returns:
+        Configured s3fs.S3FileSystem instance.
+
+    Raises:
+        RuntimeError: If earthaccess cannot obtain S3 credentials.
+    """
+    import time as _time
+    import s3fs
+
+    global _s3fs_session, _s3fs_expiry
+
+    # Fast path: return cached session if still valid (no lock needed for read)
+    if _s3fs_session is not None and _time.time() < _s3fs_expiry:
+        return _s3fs_session
+
+    with _s3_lock:
+        # Double-check after acquiring lock (another thread may have refreshed)
+        if _s3fs_session is not None and _time.time() < _s3fs_expiry:
+            return _s3fs_session
+
+        try:
+            import earthaccess
+
+            # Ensure authentication is still valid
+            if earthaccess.__auth__ is None:
+                raise RuntimeError("earthaccess auth object is None — login may not have succeeded")
+
+            auth = earthaccess.__auth__
+            if not auth.authenticated:
+                raise RuntimeError("earthaccess is not authenticated")
+
+            # Use correct DAAC short-name "LPDAAC" (not provider "LPCLOUD")
+            creds = auth.get_s3_credentials(daac="LPDAAC")
+            logger.debug(f"S3 credentials response: {creds}")
+
+            if not isinstance(creds, dict):
+                raise RuntimeError(
+                    f"LP DAAC S3 credentials returned non-dict: {type(creds)}"
+                )
+
+            if not creds:
+                raise RuntimeError(
+                    "LP DAAC S3 credentials returned empty dict — "
+                    "check Earthdata account permissions and EULA acceptance"
+                )
+
+            # Normalize key names (earthaccess returns camelCase format)
+            if "accessKeyId" in creds:
+                key = creds["accessKeyId"]
+                secret = creds["secretAccessKey"]
+                token = creds["sessionToken"]
+            elif "aws_access_key_id" in creds:
+                key = creds["aws_access_key_id"]
+                secret = creds["aws_secret_access_key"]
+                token = creds["aws_session_token"]
+            else:
+                raise RuntimeError(
+                    f"LP DAAC S3 credentials missing expected keys. "
+                    f"Available: {list(creds.keys())}"
+                )
+
+            _s3fs_session = s3fs.S3FileSystem(
+                key=key,
+                secret=secret,
+                token=token,
+            )
+            _s3fs_expiry = _time.time() + _S3_SESSION_TTL
+            logger.info("S3 session established for LP DAAC (TTL=%ds)", _S3_SESSION_TTL)
+
+        except Exception as e:
+            logger.error(f"S3 credential fetch error details: {e}", exc_info=True)
+            raise RuntimeError(
+                f"Failed to obtain S3 credentials for LP DAAC: {e}\n"
+                "Ensure earthaccess is authenticated (earthaccess.login() or EARTHDATA env vars)."
+            ) from e
+
+    return _s3fs_session
+
+
+# ---------------------------------------------------------------------------
+# HTTPS session management (earthaccess authenticated)
+# ---------------------------------------------------------------------------
+
+_https_session: Any = None
+_https_session_lock = threading.Lock()
+
+
+def _get_https_session():
+    """
+    Return a cached requests Session authenticated with NASA Earthdata.
+
+    Uses earthaccess.get_requests_https_session() which provides a session
+    with bearer token auth, handling the Earthdata Login redirect flow.
+    Falls back to a plain network_config session if earthaccess is unavailable.
+
+    Thread-safe: session is created once and reused across threads.
+    """
+    global _https_session
+
+    if _https_session is not None:
+        return _https_session
+
+    with _https_session_lock:
+        if _https_session is not None:
+            return _https_session
+
+        try:
+            import earthaccess
+            _https_session = earthaccess.get_requests_https_session()
+            logger.info("HTTPS session established with Earthdata authentication")
+        except Exception as e:
+            logger.warning(
+                "Could not get earthaccess HTTPS session (%s), using plain session", e
+            )
+            from hlsgrits.network_config import get_session
+            _https_session = get_session()
+
+    return _https_session
+
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -81,8 +223,8 @@ class SpatialMeta:
     """Spatial metadata for one MGRS tile."""
     crs_epsg: int
     transform: Affine
-    width: int = HLS_TILE_PIXELS
-    height: int = HLS_TILE_PIXELS
+    width: int  # Now tile-dependent, not hardcoded to 3660
+    height: int  # Now tile-dependent, not hardcoded to 3660
 
     @property
     def rasterio_profile(self) -> dict:
@@ -122,14 +264,77 @@ class HLSMonthResult:
 # Streaming helpers
 # ---------------------------------------------------------------------------
 
+def _s3_to_https_url(s3_url: str) -> str | None:
+    """
+    Convert an S3 URI to the equivalent LP DAAC HTTPS URL.
+
+    Mapping: s3://lp-prod-protected/... → https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/...
+
+    Args:
+        s3_url: S3 URI (e.g. 's3://lp-prod-protected/HLSL30.020/...')
+
+    Returns:
+        HTTPS URL string, or None if the URI format is not recognized.
+    """
+    if s3_url.startswith("s3://"):
+        path = s3_url[5:]  # Remove "s3://"
+        return f"https://data.lpdaac.earthdatacloud.nasa.gov/{path}"
+    return None
+
+
 def _download_band_bytes(url: str, retries: int = 3) -> bytes | None:
     """
     Download a single HLS asset URL and return raw bytes.
 
-    Only HTTPS URLs are accepted; plain HTTP is rejected to prevent credential
-    leakage over unencrypted connections.
+    Supports two protocols:
+        - HTTPS: Standard requests-based download with exponential back-off
+        - S3: Direct S3 access using earthaccess-managed credentials
 
-    Uses a requests session with exponential back-off retries.
+    When S3 download fails (e.g. Forbidden from non-AWS environment), falls
+    back to HTTPS automatically using the equivalent LP DAAC URL.
+
+    Plain HTTP is rejected to prevent credential leakage.
+
+    Args:
+        url: HTTPS URL or S3 URI of the HLS asset.
+        retries: Number of retry attempts on failure.
+
+    Returns:
+        Raw bytes of the response body, or None on failure.
+
+    Raises:
+        ValueError: If the URL scheme is not HTTPS or S3.
+    """
+    if url.lower().startswith("s3://"):
+        result = _download_s3_bytes(url, retries=retries)
+        if result is not None:
+            return result
+        # S3 failed (likely Forbidden from non-AWS) — try HTTPS fallback
+        https_url = _s3_to_https_url(url)
+        if https_url:
+            logger.info(
+                "S3 access failed, falling back to HTTPS: %s",
+                url.split("/")[-1],
+            )
+            return _download_https_bytes(https_url, retries=retries)
+        return None
+
+    if url.lower().startswith("https://"):
+        return _download_https_bytes(url, retries=retries)
+
+    raise ValueError(
+        f"Unsupported URL scheme (only HTTPS and S3 allowed): {url!r}"
+    )
+
+
+def _download_https_bytes(url: str, retries: int = 3) -> bytes | None:
+    """
+    Download a single HLS asset over HTTPS and return raw bytes.
+
+    Uses earthaccess's authenticated requests session (bearer token) which
+    handles the NASA Earthdata Login redirect/auth flow automatically.
+    Falls back to a plain session with network_config settings if earthaccess
+    session is unavailable.
 
     Args:
         url: HTTPS URL of the HLS asset.
@@ -137,20 +342,10 @@ def _download_band_bytes(url: str, retries: int = 3) -> bytes | None:
 
     Returns:
         Raw bytes of the response body, or None on failure.
-
-    Raises:
-        ValueError: If the URL scheme is not HTTPS.
     """
-    import requests
+    session = _get_https_session()
 
-    if not url.lower().startswith("https://"):
-        raise ValueError(
-            f"Refusing to download from non-HTTPS URL (possible MITM risk): {url!r}"
-        )
-
-    session = requests.Session()
     wait = 2.0
-
     for attempt in range(retries):
         try:
             response = session.get(url, timeout=120)
@@ -159,15 +354,49 @@ def _download_band_bytes(url: str, retries: int = 3) -> bytes | None:
         except Exception as e:
             if attempt < retries - 1:
                 logger.debug(
-                    "Download attempt %d/%d failed for %s: %s. Retrying in %.1fs",
-                    attempt + 1, retries, url.split("/")[-1], e, wait
+                    "HTTPS download attempt %d/%d failed for %s: %s. Retrying in %.1fs",
+                    attempt + 1, retries, url.split("/")[-1], e, wait,
                 )
                 time.sleep(wait)
                 wait *= 2
             else:
                 logger.warning(
-                    "Download failed after %d attempts for %s: %s",
+                    "HTTPS download failed after %d attempts for %s: %s",
                     retries, url.split("/")[-1], e
+                )
+                return None
+
+
+def _download_s3_bytes(s3_url: str, retries: int = 3) -> bytes | None:
+    """
+    Download a single HLS asset from NASA S3 and return raw bytes.
+
+    Args:
+        s3_url: S3 URI (e.g. 's3://lp-prod-protected/HLSL30.020/...')
+        retries: Number of retry attempts on failure.
+
+    Returns:
+        Raw bytes of the file, or None on failure.
+    """
+    fs = _get_s3fs()
+    wait = 2.0
+
+    for attempt in range(retries):
+        try:
+            with fs.open(s3_url, "rb") as f:
+                return f.read()
+        except Exception as e:
+            if attempt < retries - 1:
+                logger.debug(
+                    "S3 download attempt %d/%d failed for %s: %s. Retrying in %.1fs",
+                    attempt + 1, retries, s3_url.split("/")[-1], e, wait,
+                )
+                time.sleep(wait)
+                wait *= 2
+            else:
+                logger.warning(
+                    "S3 download failed after %d attempts for %s: %s",
+                    retries, s3_url.split("/")[-1], e,
                 )
                 return None
 
@@ -319,46 +548,66 @@ def open_or_create_zarr_store(
     ys = t.f - y_res * (np.arange(spatial_meta.height) + 0.5)
 
     if "x" not in store:
-        store.create_dataset(
-            "x", data=xs.astype(np.float64), dtype="float64",
-            chunks=spatial_meta.width, overwrite=False
+        store.create_array(
+            "x", data=xs.astype(np.float64),
+            chunks=(spatial_meta.width,)
         )
         store["x"].attrs["_ARRAY_DIMENSIONS"] = ["x"]
         store["x"].attrs["units"] = "m"
         store["x"].attrs["long_name"] = "UTM easting (pixel centre)"
 
     if "y" not in store:
-        store.create_dataset(
-            "y", data=ys.astype(np.float64), dtype="float64",
-            chunks=spatial_meta.height, overwrite=False
+        store.create_array(
+            "y", data=ys.astype(np.float64),
+            chunks=(spatial_meta.height,)
         )
         store["y"].attrs["_ARRAY_DIMENSIONS"] = ["y"]
         store["y"].attrs["units"] = "m"
         store["y"].attrs["long_name"] = "UTM northing (pixel centre)"
 
     if "time" not in store:
-        store.create_dataset(
-            "time", data=np.empty(0, dtype="datetime64[ns]"),
-            dtype="int64", chunks=True, overwrite=False
+        store.create_array(
+            "time", data=np.empty(0, dtype="int64"),
+            chunks=(1,)
         )
         store["time"].attrs["_ARRAY_DIMENSIONS"] = ["time"]
         store["time"].attrs["calendar"] = "proleptic_gregorian"
         store["time"].attrs["units"] = "nanoseconds since 1970-01-01"
 
+    # Compute grid_id for cross-product stacking
+    crs_str = f"EPSG:{spatial_meta.crs_epsg}"
+    grid_id = make_grid_id(
+        tile_id=tile_id,
+        crs=crs_str,
+        transform=spatial_meta.transform_list,
+        width=spatial_meta.width,
+        height=spatial_meta.height,
+        resolution=[abs(spatial_meta.transform.a), abs(spatial_meta.transform.e)],
+        version=GRID_ID_VERSION,
+    )
+
     # Root attributes (written once, or validated on subsequent opens)
     root_attrs = {
-        "crs": f"EPSG:{spatial_meta.crs_epsg}",
+        "title": "HLS Monthly Composite Time Series",
+        "product_type": "monthly",
+        "tile_id": tile_id,
+        "crs": crs_str,
         "transform": spatial_meta.transform_list,
-        "mgrs_tile_id": tile_id,
+        "width": spatial_meta.width,
+        "height": spatial_meta.height,
+        "grid_id": grid_id,
+        "grid_name": f"{tile_id}_native_30m",
+        "grid_version": GRID_ID_VERSION,
+        "resolution_m": int(abs(spatial_meta.transform.a)),
         "composite_method": composite_method,
         "min_valid_pixels": min_valid,
         "cloud_mask_flags": cloud_mask_flags,
         "hls_products": products,
-        "spatial_resolution": int(abs(spatial_meta.transform.a)),  # pixel size in metres
         "hlsgrits_version": __version__,
     }
     if not store.attrs:
-        store.attrs.update(root_attrs)
+        for k, v in root_attrs.items():
+            store.attrs[k] = v
     else:
         # Validate critical fields on re-open
         existing_crs = store.attrs.get("crs", "")
@@ -380,7 +629,7 @@ def _get_existing_months(store: zarr.Group) -> set[str]:
     """
     import pandas as pd  # noqa: PLC0415
 
-    if "time" not in store or len(store["time"]) == 0:
+    if "time" not in store or store["time"].shape[0] == 0:
         return set()
     times_ns = store["time"][:]
     return {
@@ -416,10 +665,10 @@ def write_monthly_zarr(
     time_val = np.datetime64(f"{year_month}-01", "ns")
     time_int = int(time_val.astype("int64"))
 
-    t_idx = len(store["time"])   # append index
+    t_idx = store["time"].shape[0]   # append index (zarr v3 compatible)
 
     # Append to time coordinate
-    store["time"].resize(t_idx + 1)
+    store["time"].resize((t_idx + 1,))
     store["time"][t_idx] = time_int
 
     h = valid_obs.shape[0]
@@ -439,12 +688,12 @@ def write_monthly_zarr(
 
         if var_name not in store:
             # Create array on first slice
-            store.create_dataset(
+            store.create_array(
                 var_name,
                 shape=(1, h, w),
                 chunks=chunks_t,
                 dtype=dtype,
-                overwrite=False,
+                fill_value=0,
             )
             store[var_name].attrs["_ARRAY_DIMENSIONS"] = ["time", "y", "x"]
         else:
@@ -627,6 +876,102 @@ def build_data_source_mask(
 
 
 # ---------------------------------------------------------------------------
+# Fmask resampling helper
+# ---------------------------------------------------------------------------
+
+def _resample_fmask_to_s1_grid(
+    fmask_hls: np.ndarray,
+    tile_id: str,
+    s1_transform: Affine,
+    s1_width: int,
+    s1_height: int,
+    s1_crs_epsg: int,
+) -> np.ndarray:
+    """
+    Resample Fmask from HLS native grid to S1-aligned grid.
+
+    Args:
+        fmask_hls: Fmask array in HLS native grid (typically 3660×3660)
+        tile_id: MGRS tile ID
+        s1_transform: Affine transform for S1-aligned grid
+        s1_width: Width of S1-aligned grid
+        s1_height: Height of S1-aligned grid
+        s1_crs_epsg: EPSG code for S1-aligned grid CRS
+
+    Returns:
+        Resampled Fmask in S1-aligned dimensions
+    """
+    from rasterio.warp import reproject, Resampling
+    from hlsgrits.mgrs_tile_data import tile_affine_transform, tile_utm_epsg
+
+    # Get HLS native transform for source grid
+    hls_transform = tile_affine_transform(tile_id)
+    hls_crs_epsg = tile_utm_epsg(tile_id)
+
+    # Create destination array
+    fmask_s1 = np.zeros((s1_height, s1_width), dtype=fmask_hls.dtype)
+
+    # Resample using nearest neighbor (for categorical mask data)
+    reproject(
+        source=fmask_hls,
+        destination=fmask_s1,
+        src_transform=hls_transform,
+        src_crs=f"EPSG:{hls_crs_epsg}",
+        dst_transform=s1_transform,
+        dst_crs=f"EPSG:{s1_crs_epsg}",
+        resampling=Resampling.nearest,
+    )
+
+    return fmask_s1
+
+
+def _resample_band_to_s1_grid(
+    band_hls: np.ndarray,
+    tile_id: str,
+    s1_transform: Affine,
+    s1_width: int,
+    s1_height: int,
+    s1_crs_epsg: int,
+) -> np.ndarray:
+    """
+    Resample spectral band from HLS native grid to S1-aligned grid.
+
+    Args:
+        band_hls: Band array in HLS native grid (typically 3660×3660)
+        tile_id: MGRS tile ID
+        s1_transform: Affine transform for S1-aligned grid
+        s1_width: Width of S1-aligned grid
+        s1_height: Height of S1-aligned grid
+        s1_crs_epsg: EPSG code for S1-aligned grid CRS
+
+    Returns:
+        Resampled band in S1-aligned dimensions
+    """
+    from rasterio.warp import reproject, Resampling
+    from hlsgrits.mgrs_tile_data import tile_affine_transform, tile_utm_epsg
+
+    # Get HLS native transform for source grid
+    hls_transform = tile_affine_transform(tile_id)
+    hls_crs_epsg = tile_utm_epsg(tile_id)
+
+    # Create destination array (preserving dtype of source)
+    band_s1 = np.zeros((s1_height, s1_width), dtype=band_hls.dtype)
+
+    # Resample using bilinear interpolation (for continuous band data)
+    reproject(
+        source=band_hls,
+        destination=band_s1,
+        src_transform=hls_transform,
+        src_crs=f"EPSG:{hls_crs_epsg}",
+        dst_transform=s1_transform,
+        dst_crs=f"EPSG:{s1_crs_epsg}",
+        resampling=Resampling.bilinear,
+    )
+
+    return band_s1
+
+
+# ---------------------------------------------------------------------------
 # Main pipeline
 # ---------------------------------------------------------------------------
 
@@ -704,11 +1049,28 @@ def build_hls_monthly_cog_and_zarr_tile(
 
     # ------------------------------------------------------------------
     # Step 1: Spatial metadata
+    # Use S1-aligned grid for consistency with scene-level Zarr
     # ------------------------------------------------------------------
     try:
+        from hlsgrits.s1_grid_builder import build_s1_aligned_grid
+
+        s1_transform, s1_width, s1_height, _, _, s1_crs = build_s1_aligned_grid(
+            tile_id, target_res=30.0, align_pixels=True
+        )
+
+        # Extract EPSG code from CRS string (e.g., "EPSG:32646" → 32646)
+        s1_epsg = int(s1_crs.split(":")[-1])
+
         spatial_meta = SpatialMeta(
-            crs_epsg=tile_utm_epsg(tile_id),
-            transform=tile_affine_transform(tile_id),
+            crs_epsg=s1_epsg,
+            transform=s1_transform,
+            width=s1_width,
+            height=s1_height,
+        )
+
+        logger.info(
+            "Using S1-aligned grid for %s: %dx%d pixels, CRS=%s",
+            tile_id, s1_width, s1_height, s1_crs
         )
     except Exception as e:
         result.error = f"Spatial metadata error: {e}"
@@ -726,10 +1088,22 @@ def build_hls_monthly_cog_and_zarr_tile(
 
     def _fetch_fmask(idx_granule):
         idx, g = idx_granule
-        fmask = stream_granule_band(g, "Fmask", apply_scale=False)
-        if fmask is None:
+        fmask_hls = stream_granule_band(g, "Fmask", apply_scale=False)
+        if fmask_hls is None:
             return idx, None
-        return idx, make_valid_mask(fmask, tuple(cloud_mask_flags))
+
+        # Resample Fmask from HLS grid to S1-aligned grid
+        fmask_s1 = _resample_fmask_to_s1_grid(
+            fmask_hls,
+            tile_id,
+            spatial_meta.transform,
+            spatial_meta.width,
+            spatial_meta.height,
+            spatial_meta.crs_epsg,
+        )
+
+        # Create valid mask from resampled Fmask
+        return idx, make_valid_mask_from_config(fmask_s1, config)
 
     with ThreadPoolExecutor(max_workers=min(n_workers, len(granules))) as pool:
         futures = {pool.submit(_fetch_fmask, (i, g)): i
@@ -788,8 +1162,20 @@ def build_hls_monthly_cog_and_zarr_tile(
                 arr = stream_granule_band(granule, band_name, apply_scale=apply_scale)
                 if arr is None:
                     continue
-                arr[~mask] = np.nan
-                stack_list.append(arr)
+
+                # Resample band from HLS grid to S1-aligned grid
+                arr_s1 = _resample_band_to_s1_grid(
+                    arr,
+                    tile_id,
+                    spatial_meta.transform,
+                    spatial_meta.width,
+                    spatial_meta.height,
+                    spatial_meta.crs_epsg,
+                )
+
+                # Apply cloud mask (now dimensions match: both S1-aligned)
+                arr_s1[~mask] = np.nan
+                stack_list.append(arr_s1)
 
             if stack_list:
                 all_stacks[band_name] = np.stack(stack_list, axis=0)
@@ -831,9 +1217,20 @@ def build_hls_monthly_cog_and_zarr_tile(
                 if arr is None:
                     # Skip this observation for this band
                     continue
-                # Apply cloud mask
-                arr[~mask] = np.nan
-                stack_list.append(arr)
+
+                # Resample band from HLS grid to S1-aligned grid
+                arr_s1 = _resample_band_to_s1_grid(
+                    arr,
+                    tile_id,
+                    spatial_meta.transform,
+                    spatial_meta.width,
+                    spatial_meta.height,
+                    spatial_meta.crs_epsg,
+                )
+
+                # Apply cloud mask (now dimensions match: both S1-aligned)
+                arr_s1[~mask] = np.nan
+                stack_list.append(arr_s1)
 
             if not stack_list:
                 logger.warning(
@@ -924,6 +1321,50 @@ def build_hls_monthly_cog_and_zarr_tile(
             logger.error("COG write failed for %s %s: %s", tile_id, year_month, e)
             if result.error is None:
                 result.error = f"COG write error: {e}"
+
+    # ------------------------------------------------------------------
+    # Step 7: Update canonical catalog
+    # ------------------------------------------------------------------
+    try:
+        import pandas as pd
+
+        # Compute file size in MB
+        total_bytes = 0.0
+        if result.cog_path is not None:
+            cog_full_path = base_dir / tile_id / result.cog_path
+            if cog_full_path.exists():
+                total_bytes += cog_full_path.stat().st_size
+
+        # Build canonical catalog record for monthly product
+        catalog_record = {
+            "item_id": f"{tile_id}_HLS_monthly_{year_month.replace('-', '')}",
+            "collection_id": "hls-grits-monthly",
+            "product_type": "monthly",
+            "product_label": f"monthly_{year_month}",
+            "tile_id": tile_id,
+            "sensor": "FUSED",  # Monthly composites are fused L30+S30
+            "crs": f"EPSG:{spatial_meta.crs_epsg}",
+            "transform": spatial_meta.transform_list,
+            "width": spatial_meta.width,
+            "height": spatial_meta.height,
+            "datetime": pd.Timestamp(f"{year_month}-01"),
+            "start_datetime": pd.Timestamp(f"{year_month}-01"),
+            "end_datetime": pd.Timestamp(f"{year_month}-01") + pd.tseries.offsets.MonthEnd(0),
+            "month": year_month,
+            "n_scenes": result.n_valid_granules,
+            "composite_method": composite_method,
+            "zarr_path": f"zarr/HLS_monthly.zarr" if result.zarr_path else None,
+            "cog_path": result.cog_path,
+            "bands": spectral_bands + index_names,
+            "processing_level": "L2",
+            "status": result.status if result.error is None else "partial",
+            "file_size_mb": round(total_bytes / (1024 ** 2), 3),
+        }
+
+        normalized_record = normalize_catalog_record(catalog_record, status=result.status if result.error is None else "partial")
+        upsert_catalog(base_dir, tile_id, normalized_record)
+    except Exception as e:
+        logger.warning("Failed to update catalog for %s %s: %s", tile_id, year_month, e)
 
     # ------------------------------------------------------------------
     # Finalise

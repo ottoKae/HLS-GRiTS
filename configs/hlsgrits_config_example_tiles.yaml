@@ -4,20 +4,23 @@
 
 roi:
   # Explicit MGRS tile IDs (faster than auto-detection from WKT)
-  manual_mgrs_tiles: ["50SKE", "50SKF"]
-  search_cloud_cover_max: 70
+  # manual_mgrs_tiles: ["50SKE"]
+  manual_mgrs_tiles: ["17MPU"]
+  # manual_mgrs_tiles: ["46SEG"]
+  search_cloud_cover_max: 80
 
 time:
   # Specific years — process only summer months
-  years: [2023, 2024]
-  months: [6, 7, 8, 9]
+  # years: [2023, 2024]
+  years: [2025]
+  months: [6]
 
 output:
-  base_dir: "D:/output/HLS"
+  base_dir: "G:/raokeyi/hls_dataset/test444"
   formats:
-    cog: true
-    zarr: true
-    preview: false
+    cog: false
+    zarr: true        # Controls MONTHLY composite Zarr (process workflow only)
+    preview: false    # For scene-level Zarr, see scenes.zarr_scenes.enabled below
   cog_block_size: 512
   zarr_chunks:
     time: 1
@@ -29,14 +32,45 @@ processing:
   products: [HLSL30, HLSS30]
   composite_method: "median"
   min_valid_pixels: 3
-  cloud_mask_flags: [0, 1]
-  spectral_bands: [B02, B03, B04, B05, B06, B07]
+  spectral_bands: [B02, B03, B04, B05, B06, B07, B11]
   indices: [NDVI, EVI, NDWI, NDBI, NBR]
   apply_scale_factor: true
   zarr_time_fix:
     enabled: true
     create_backup: true
     backup_dir: null
+
+  # Fmask interpretation mode:
+  #   "bitfield" — each bit is a separate flag (HLS v2.0 standard, NASA convention)
+  #   "discrete" — pixel values are class labels 0-5 (legacy, only for older data)
+  fmask_mode: "bitfield"
+
+  # Bitfield mode: bits indicating BAD pixels (pixel rejected if ANY bit is set)
+  # Bit 0=Cirrus, 1=Cloud, 2=Adjacent, 3=Shadow, 4=Snow/Ice, 5=Water, 6-7=Aerosol
+  # Default [1, 2, 3]: reject cloud + adjacent + shadow; keep water/snow/aerosol
+  fmask_reject_bits: [1, 2, 3]
+
+  # Discrete mode (legacy): Fmask class values considered valid
+  # Only used when fmask_mode: "discrete"
+  cloud_mask_flags: [0, 1]
+
+# Scene download settings
+scenes:
+  min_valid_pixels_pct: 10    # Reject scenes with < 10% valid pixels
+  bands: [B02, B03, B04, B05, B06, B07, B11]
+  include_fmask: true
+  output_format: "cog"
+  # Band packing mode:
+  #   "multiband" — single multi-band file per scene (recommended)
+  #   "separate"  — one file per band (legacy)
+  band_packing: "multiband"
+
+  # Scene-level Zarr time-series generation (optional)
+  # Uncomment to enable scene-level Zarr (preserves individual acquisitions)
+  # zarr_scenes:
+  #   enabled: true                    # Set to true to generate scene-level Zarr
+  #   store_name: "HLS_scenes.zarr"    # Optional: customize store name
+  #   rebuild_from_cogs: false         # Optional: rebuild entire store on each run
 
 parallel:
   enabled: false      # serial mode for small tile lists
@@ -46,8 +80,26 @@ memory:
   max_memory_gb: "auto"
   batch_strategy: "auto"
 
+network:
+  # Proxy URL (e.g., "http://proxy.corp.com:8080")
+  # If not set, reads HTTPS_PROXY / HTTP_PROXY from environment
+  # proxy: "http://127.0.0.1:7890"
+  proxy: null
+
+  # SSL certificate verification:
+  #   true     - use default (certifi bundle + truststore if available)
+  #   false    - DISABLE verification (insecure, use only for debugging)
+  #   "/path"  - path to custom CA bundle file (.pem)
+  ssl_verify: true
+
+  # Download method for HLS data:
+  #   "https" - HTTPS download (default, works from anywhere)
+  #   "s3"    - S3 direct access (requires running inside AWS us-west-2)
+  download_method: "https"
+
 logging:
   file_level: "DEBUG"
   console_level: "WARNING"
   suppress_third_party: true
   log_file: "./logs/hlsgrits_{timestamp}.log"
+

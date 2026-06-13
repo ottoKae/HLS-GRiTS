@@ -1,0 +1,585 @@
+"""
+Scene downloader module
+
+Downloads individual HLS scenes (granules) to local storage with nested
+parallelism: tile-level (ProcessPoolExecutor) → scene-level (ThreadPoolExecutor)
+→ band-level (concurrent downloads).
+
+Supports two download modes:
+    - batch: Download all scenes for a date range at once
+    - lazy: On-demand download when scenes are requested
+"""
+
+from __future__ import annotations
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional
+
+import numpy as np
+import pandas as pd
+
+from hlsgrits.hls_io import stream_granule_band, SpatialMeta
+from hlsgrits.hls_search import HLSGranule, search_hls_granules
+from hlsgrits.cloud_mask import make_valid_mask_from_config
+from hlsgrits.canonical_catalog import normalize_catalog_record, upsert_catalog, is_scene_complete
+from hlsgrits.logger_config import get_logger
+from hlsgrits.scene_catalog import (
+    scene_cog_filename,
+    scene_multiband_filename,
+)
+
+logger = get_logger(__name__)
+
+try:
+    from rio_cogeo.cog_translate import cog_translate
+    from rio_cogeo.profiles import cog_profiles
+    HAS_RIO_COGEO = True
+except ImportError:
+    HAS_RIO_COGEO = False
+
+
+# ---------------------------------------------------------------------------
+# Result dataclass
+# ---------------------------------------------------------------------------
+
+@dataclass
+class SceneDownloadResult:
+    """Result of attempting to download one scene."""
+    granule_id: str
+    tile_id: str
+    status: str                      # "ok" | "partial" | "failed"
+    bands_downloaded: list[str] = None
+    valid_pixel_pct: float = np.nan
+    error: str = None
+
+    def __post_init__(self):
+        if self.bands_downloaded is None:
+            self.bands_downloaded = []
+
+
+# ---------------------------------------------------------------------------
+# Scene downloader
+# ---------------------------------------------------------------------------
+
+class SceneDownloader:
+    """
+    Download individual HLS scenes to local tile storage.
+
+    Manages nested parallelism:
+      - Tile level: ProcessPoolExecutor (existing pattern in workflow.py)
+      - Scene level: ThreadPoolExecutor (one worker per concurrent scene)
+      - Band level: Sequential or async gather (configurable)
+    """
+
+    def __init__(self, config: dict, tile_id: str, base_dir: Path):
+        """
+        Initialize downloader for one tile.
+
+        Args:
+            config: Full configuration dictionary.
+            tile_id: MGRS tile ID (e.g., '50SKE').
+            base_dir: Output root directory.
+        """
+        self.tile_id = tile_id
+        self.base_dir = Path(base_dir)
+        self.config = config
+
+        scenes_cfg = config.get("scenes", {})
+        parallel_cfg = config.get("parallel", {})
+
+        self.max_concurrent_scenes = parallel_cfg.get("max_scene_workers", 4)
+        self.max_concurrent_bands = parallel_cfg.get("max_band_workers", 6)
+        self.bands_to_download = scenes_cfg.get("bands", ["B02", "B03", "B04", "B05", "B06", "B07"])
+        self.include_fmask = scenes_cfg.get("include_fmask", True)
+        self.include_indices = scenes_cfg.get("include_indices", False)
+        self.min_valid_pixels_pct = scenes_cfg.get("min_valid_pixels_pct", 20)
+        self.output_format = scenes_cfg.get("output_format", "cog")  # "cog" | "zarr" | "both"
+        self.band_packing = scenes_cfg.get("band_packing", "multiband")  # "multiband" | "separate"
+
+    def download_scenes(
+        self,
+        granules: list[HLSGranule],
+        skip_existing: bool = True,
+    ) -> list[SceneDownloadResult]:
+        """
+        Download multiple scenes with scene-level parallelism.
+
+        Args:
+            granules: List of HLSGranule objects to download.
+            skip_existing: If True, skip granules already fully downloaded.
+
+        Returns:
+            List of SceneDownloadResult objects (one per input granule).
+        """
+        if not granules:
+            return []
+
+        logger.info(
+            "Downloading %d scenes for tile %s with %d concurrent workers",
+            len(granules), self.tile_id, self.max_concurrent_scenes,
+        )
+
+        results: list[SceneDownloadResult] = []
+
+        with ThreadPoolExecutor(max_workers=self.max_concurrent_scenes) as pool:
+            futures = {}
+            for granule in granules:
+                # Skip if already complete
+                if skip_existing and is_scene_complete(
+                    self.base_dir, granule.granule_id, self.tile_id, self.bands_to_download
+                ):
+                    logger.debug("Scene already complete: %s", granule.granule_id)
+                    results.append(
+                        SceneDownloadResult(
+                            granule_id=granule.granule_id,
+                            tile_id=self.tile_id,
+                            status="ok",
+                            bands_downloaded=self.bands_to_download.copy(),
+                        )
+                    )
+                    continue
+
+                future = pool.submit(self._download_single_scene, granule)
+                futures[future] = granule
+
+            # Collect results as they complete
+            for future in as_completed(futures):
+                granule = futures[future]
+                try:
+                    result = future.result()
+                    results.append(result)
+                except Exception as e:
+                    logger.error("Exception downloading %s: %s", granule.granule_id, e)
+                    results.append(
+                        SceneDownloadResult(
+                            granule_id=granule.granule_id,
+                            tile_id=self.tile_id,
+                            status="failed",
+                            error=str(e),
+                        )
+                    )
+
+        return results
+
+    def _download_single_scene(self, granule: HLSGranule) -> SceneDownloadResult:
+        """
+        Download all bands for one scene, write COGs, and update catalog.
+
+        Args:
+            granule: HLSGranule to download.
+
+        Returns:
+            SceneDownloadResult with download status.
+        """
+        logger.info(
+            "Downloading scene: %s (cloud=%.1f%%)",
+            granule.granule_id, granule.cloud_cover,
+        )
+
+        # Use flat cog/ directory instead of per-scene subdirectories
+        cog_dir = self.base_dir / granule.tile_id / "cog"
+        cog_dir.mkdir(parents=True, exist_ok=True)
+        logger.info("Downloading scene to COG directory: %s", cog_dir)
+
+        bands_requested = self.bands_to_download.copy()
+        if self.include_fmask:
+            bands_requested.append("Fmask")
+
+        bands_downloaded = []
+        valid_pixel_pct = np.nan
+
+        # Download bands sequentially or concurrently
+        band_data = {}
+        for band in bands_requested:
+            try:
+                data = stream_granule_band(granule, band)
+                if data is None:
+                    logger.warning(
+                        "Failed to download band %s from %s",
+                        band, granule.granule_id,
+                    )
+                    continue
+                band_data[band] = data
+            except Exception as e:
+                logger.warning(
+                    "Error downloading band %s from %s: %s",
+                    band, granule.granule_id, e,
+                )
+                continue
+
+        if not band_data:
+            logger.error("No bands downloaded for %s", granule.granule_id)
+            return SceneDownloadResult(
+                granule_id=granule.granule_id,
+                tile_id=self.tile_id,
+                status="failed",
+                error="No bands downloaded",
+            )
+
+        # Compute valid pixel percentage from Fmask if available
+        if "Fmask" in band_data:
+            fmask = band_data["Fmask"].astype(np.uint8)
+            valid_mask = make_valid_mask_from_config(fmask, self.config)
+            valid_pixel_pct = 100.0 * np.sum(valid_mask) / valid_mask.size
+
+            # Skip scene if below threshold
+            if valid_pixel_pct < self.min_valid_pixels_pct:
+                logger.info(
+                    "Scene %s below minimum valid pixels (%.1f%% < %.1f%%)",
+                    granule.granule_id, valid_pixel_pct, self.min_valid_pixels_pct,
+                )
+                return SceneDownloadResult(
+                    granule_id=granule.granule_id,
+                    tile_id=self.tile_id,
+                    status="failed",
+                    error=f"Valid pixels {valid_pixel_pct:.1f}% below threshold {self.min_valid_pixels_pct}%",
+                )
+
+        # Write COGs
+        status = "ok"
+        if self.band_packing == "multiband":
+            try:
+                bands_downloaded = self._write_scene_multiband_cog(
+                    cog_dir, granule, band_data
+                )
+            except Exception as e:
+                logger.warning(
+                    "Failed to write multi-band COG for scene %s: %s",
+                    granule.granule_id, e,
+                )
+                status = "failed"
+        else:
+            # Legacy: separate file per band
+            for band, data in band_data.items():
+                try:
+                    self._write_scene_band_cog(cog_dir, granule, band, data)
+                    bands_downloaded.append(band)
+                except Exception as e:
+                    logger.warning(
+                        "Failed to write COG for band %s in scene %s: %s",
+                        band, granule.granule_id, e,
+                    )
+                    status = "partial"
+
+        if not bands_downloaded:
+            return SceneDownloadResult(
+                granule_id=granule.granule_id,
+                tile_id=self.tile_id,
+                status="failed",
+                error="No bands could be written",
+            )
+
+        # Build canonical catalog record
+        try:
+            from hlsgrits.mgrs_tile_data import tile_utm_epsg, tile_affine_transform
+
+            crs_epsg = tile_utm_epsg(granule.tile_id)
+            crs_str = f"EPSG:{crs_epsg}"
+            transform = tile_affine_transform(granule.tile_id)
+
+            # Compute file size in MB
+            total_bytes = 0.0
+            for band in bands_downloaded:
+                fname = scene_cog_filename(granule.tile_id, granule, band)
+                fpath = cog_dir / fname
+                if fpath.exists():
+                    total_bytes += fpath.stat().st_size
+
+            catalog_record = {
+                "item_id": f"{granule.tile_id}_HLS_scenes_{granule.granule_id.split('.')[-2] if '.' in granule.granule_id else 'unknown'}",
+                "collection_id": "hls-grits-scenes",
+                "product_type": "scenes",
+                "product_label": f"scenes_{granule.product.replace('HLS', '')}_{granule.granule_id.split('.')[-2] if '.' in granule.granule_id else 'unknown'}",
+                "tile_id": granule.tile_id,
+                "sensor": granule.product.replace("HLS", ""),  # L30 or S30
+                "crs": crs_str,
+                "transform": [float(v) for v in transform[:6]],
+                "width": 3660,
+                "height": 3660,
+                "datetime": pd.Timestamp(granule.date),
+                "start_datetime": pd.Timestamp(granule.date),
+                "end_datetime": pd.Timestamp(granule.date),
+                "month": pd.Timestamp(granule.date).strftime("%Y-%m"),
+                "granule_id": granule.granule_id,
+                "cloud_cover": float(granule.cloud_cover),
+                "valid_pixel_pct": float(valid_pixel_pct),
+                "zarr_path": f"zarr/HLS_scenes.zarr",
+                "cog_path": f"cog/{scene_cog_filename(granule.tile_id, granule, bands_downloaded[0]) if bands_downloaded else ''}",
+                "bands": bands_downloaded,
+                "processing_level": "L2",
+                "status": status,
+                "file_size_mb": round(total_bytes / (1024 ** 2), 3),
+            }
+
+            normalized_record = normalize_catalog_record(catalog_record, status=status)
+            upsert_catalog(self.base_dir, granule.tile_id, normalized_record)
+        except Exception as e:
+            logger.warning(
+                "Failed to update catalog for scene %s: %s",
+                granule.granule_id, e,
+            )
+            status = "partial"
+
+        logger.info(
+            "Scene download %s: %s (%d bands, valid=%.1f%%)",
+            status, granule.granule_id, len(bands_downloaded), valid_pixel_pct,
+        )
+
+        return SceneDownloadResult(
+            granule_id=granule.granule_id,
+            tile_id=self.tile_id,
+            status=status,
+            bands_downloaded=bands_downloaded,
+            valid_pixel_pct=valid_pixel_pct,
+        )
+
+    def _write_scene_band_cog(
+        self,
+        cog_dir: Path,
+        granule: HLSGranule,
+        band: str,
+        data: np.ndarray,
+    ) -> None:
+        """
+        Write a single band to a COG file in flat cog/ directory.
+
+        Args:
+            cog_dir: Output cog directory (flat structure, no per-scene subdirs).
+            granule: The granule being written.
+            band: Band name.
+            data: 2-D numpy array (3660 x 3660).
+        """
+        from hlsgrits.mgrs_tile_data import tile_utm_epsg, tile_affine_transform
+        import rasterio
+        from rasterio.crs import CRS
+
+        fname = scene_cog_filename(granule.tile_id, granule, band)
+        out_path = cog_dir / fname
+
+        crs_epsg = tile_utm_epsg(granule.tile_id)
+        transform = tile_affine_transform(granule.tile_id)
+
+        profile = {
+            "driver": "GTiff",
+            "width": 3660,
+            "height": 3660,
+            "count": 1,
+            "dtype": data.dtype,
+            "crs": CRS.from_epsg(crs_epsg),
+            "transform": transform,
+            "nodata": np.nan if data.dtype == np.float32 else None,
+        }
+
+        with rasterio.open(str(out_path), "w", **profile) as dst:
+            dst.write(data, 1)
+
+        logger.debug("Wrote COG: %s", fname)
+
+    def _write_scene_multiband_cog(
+        self,
+        cog_dir: Path,
+        granule: HLSGranule,
+        band_data: dict[str, np.ndarray],
+    ) -> list[str]:
+        """
+        Write all bands to a single multi-band COG file in flat cog/ directory.
+
+        Band order follows the config bands list + Fmask (if present).
+        Band descriptions are stored in rasterio band metadata.
+
+        Args:
+            cog_dir: Output cog directory (flat structure, no per-scene subdirs).
+            granule: The granule being written.
+            band_data: Mapping of band_name -> 2-D numpy array.
+
+        Returns:
+            List of band names written (in order).
+        """
+        from hlsgrits.mgrs_tile_data import tile_utm_epsg, tile_affine_transform
+        import rasterio
+        from rasterio.crs import CRS
+
+        # Determine band order: spectral bands first (in config order), then Fmask
+        band_order = [b for b in self.bands_to_download if b in band_data]
+        if "Fmask" in band_data and "Fmask" not in band_order:
+            band_order.append("Fmask")
+
+        if not band_order:
+            return []
+
+        fname = scene_multiband_filename(granule.tile_id, granule)
+        out_path = cog_dir / fname
+
+        crs_epsg = tile_utm_epsg(granule.tile_id)
+        transform = tile_affine_transform(granule.tile_id)
+
+        first_band = band_data[band_order[0]]
+        n_bands = len(band_order)
+
+        profile = {
+            "driver": "GTiff",
+            "width": first_band.shape[1] if first_band.ndim > 1 else 3660,
+            "height": first_band.shape[0],
+            "count": n_bands,
+            "dtype": "float32",
+            "crs": CRS.from_epsg(crs_epsg),
+            "transform": transform,
+            "nodata": np.nan,
+            "compress": "deflate",
+            "tiled": True,
+            "blockxsize": 512,
+            "blockysize": 512,
+        }
+
+        with rasterio.open(str(out_path), "w", **profile) as dst:
+            for i, band_name in enumerate(band_order, start=1):
+                data = band_data[band_name].astype(np.float32)
+                dst.write(data, i)
+                dst.set_band_description(i, band_name)
+
+        logger.debug(
+            "Wrote multi-band COG: %s (%d bands: %s)",
+            fname, n_bands, ", ".join(band_order),
+        )
+        return band_order
+
+
+# ---------------------------------------------------------------------------
+# Lazy scene manager (on-demand download)
+# ---------------------------------------------------------------------------
+
+class LazySceneManager:
+    """
+    Lazy/on-demand scene download: fetch scenes only when requested.
+
+    Useful for analysis workflows where only specific scenes/dates are needed.
+    """
+
+    def __init__(self, config: dict, tile_id: str, base_dir: Path):
+        self.config = config
+        self.tile_id = tile_id
+        self.base_dir = Path(base_dir)
+        self.downloader = SceneDownloader(config, tile_id, base_dir)
+
+    def get_scene(
+        self,
+        granule_or_datetime: HLSGranule | pd.Timestamp,
+        bands: Optional[list[str]] = None,
+    ) -> dict[str, np.ndarray]:
+        """
+        Return scene data, downloading if not cached.
+
+        Args:
+            granule_or_datetime: Either an HLSGranule object or a datetime
+                to search for.
+            bands: List of bands to load (default: config bands).
+
+        Returns:
+            Dict mapping band name → 2-D numpy array.
+
+        Raises:
+            ValueError: If scene not found or download failed.
+        """
+        if isinstance(granule_or_datetime, pd.Timestamp):
+            # Search for a single granule near the given datetime
+            search_start = (granule_or_datetime - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+            search_end = (granule_or_datetime + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+
+            granules = search_hls_granules(
+                self.tile_id,
+                search_start,
+                search_end,
+                products=self.config.get("processing", {}).get("products", ["HLSL30", "HLSS30"]),
+                cloud_cover_max=self.config.get("scenes", {}).get("max_cloud_cover", 50),
+            )
+            if not granules:
+                raise ValueError(
+                    f"No granules found for {self.tile_id} near {granule_or_datetime}"
+                )
+            # Use the first (closest) result
+            granule = granules[0]
+        else:
+            granule = granule_or_datetime
+
+        # Check if already cached
+        if is_scene_complete(self.base_dir, granule, bands or self.downloader.bands_to_download):
+            logger.debug("Scene loaded from cache: %s", granule.granule_id)
+            return self._load_scene_from_disk(granule, bands)
+
+        # Download
+        results = self.downloader.download_scenes([granule], skip_existing=False)
+        if not results or results[0].status == "failed":
+            raise ValueError(
+                f"Failed to download scene {granule.granule_id}: "
+                f"{results[0].error if results else 'unknown'}"
+            )
+
+        # Load from disk
+        return self._load_scene_from_disk(granule, bands)
+
+    def prefetch_range(
+        self,
+        start_date: str,
+        end_date: str,
+        max_cloud: Optional[float] = None,
+    ) -> int:
+        """
+        Background download for a date range (warm cache).
+
+        Args:
+            start_date: Start date string (YYYY-MM-DD).
+            end_date: End date string (YYYY-MM-DD).
+            max_cloud: Maximum cloud cover (default: config value).
+
+        Returns:
+            Number of scenes downloaded.
+        """
+        if max_cloud is None:
+            max_cloud = self.config.get("scenes", {}).get("max_cloud_cover", 50)
+
+        granules = search_hls_granules(
+            self.tile_id,
+            start_date,
+            end_date,
+            products=self.config.get("processing", {}).get("products", ["HLSL30", "HLSS30"]),
+            cloud_cover_max=max_cloud,
+        )
+
+        results = self.downloader.download_scenes(granules, skip_existing=True)
+        ok_count = sum(1 for r in results if r.status == "ok")
+        logger.info(
+            "Prefetch complete: %d/%d scenes downloaded for %s",
+            ok_count, len(results), self.tile_id,
+        )
+        return ok_count
+
+    def _load_scene_from_disk(
+        self,
+        granule: HLSGranule,
+        bands: Optional[list[str]] = None,
+    ) -> dict[str, np.ndarray]:
+        """Load a scene's bands from disk."""
+        if bands is None:
+            bands = self.downloader.bands_to_download
+
+        scene_dir = scene_directory(self.base_dir, granule)
+        data: dict[str, np.ndarray] = {}
+
+        for band in bands:
+            fname = scene_cog_filename(granule.tile_id, granule, band)
+            fpath = scene_dir / fname
+            if not fpath.exists():
+                logger.warning("Band file not found: %s", fpath)
+                continue
+
+            try:
+                import rasterio
+                with rasterio.open(str(fpath)) as src:
+                    data[band] = src.read(1)
+            except Exception as e:
+                logger.warning("Failed to load %s: %s", fpath, e)
+
+        return data

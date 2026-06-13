@@ -63,6 +63,38 @@ def load_config(config_path: str | Path) -> dict[str, Any]:
     return config
 
 
+def _validate_scenes_config(config: dict) -> None:
+    """
+    Validate scenes configuration and warn about common mistakes.
+
+    Checks for configuration issues that may lead to unexpected behavior,
+    particularly around Zarr generation settings.
+
+    Args:
+        config: Full configuration dictionary.
+    """
+    scenes_cfg = config.get("scenes", {})
+    output_cfg = config.get("output", {})
+
+    # Check if user expects Zarr but didn't enable scene Zarr
+    global_zarr_enabled = output_cfg.get("formats", {}).get("zarr", False)
+    scene_zarr_enabled = scenes_cfg.get("zarr_scenes", {}).get("enabled", False)
+
+    if global_zarr_enabled and not scene_zarr_enabled:
+        logger.warning(
+            "NOTICE: output.formats.zarr=true controls monthly composites only. "
+            "To generate scene-level Zarr, add 'zarr_scenes.enabled: true' under 'scenes:'."
+        )
+
+    # Check output format consistency
+    output_format = scenes_cfg.get("output_format", "cog")
+    if output_format not in ["cog", "zarr", "both"]:
+        logger.warning(
+            "Unknown scenes.output_format: %s. Expected 'cog', 'zarr', or 'both'.",
+            output_format
+        )
+
+
 # ---------------------------------------------------------------------------
 # MGRS tile enumeration
 # ---------------------------------------------------------------------------
@@ -89,6 +121,18 @@ def enumerate_mgrs_tiles(config: dict) -> list[str]:
     manual_tiles = roi_config.get("manual_mgrs_tiles")
     if manual_tiles:
         logger.info("Using manually specified MGRS tiles: %s", manual_tiles)
+        # Validate each tile ID before proceeding
+        from hlsgrits.mgrs_tile_data import tile_bbox_wgs84
+        for tile_id in manual_tiles:
+            try:
+                tile_bbox_wgs84(tile_id)
+            except Exception as e:
+                raise ValueError(
+                    f"Invalid MGRS tile '{tile_id}': {e}\n"
+                    "MGRS tile IDs must be 5 characters: "
+                    "2-digit zone (01-60) + band letter (C-X) + "
+                    "2 grid square letters (e.g., '50SKE', '17MPU')."
+                ) from e
         return list(manual_tiles)
 
     wkt_str = roi_config.get("wkt")
@@ -146,6 +190,7 @@ def process_single_mgrs_tile(
         SpatialMeta,
     )
     from hlsgrits.mgrs_tile_data import tile_utm_epsg, tile_affine_transform
+    from hlsgrits.s1_grid_builder import build_s1_aligned_grid
     from hlsgrits.zarr_time_fix import fix_zarr_order
 
     processing = config.get("processing", {})
@@ -168,10 +213,20 @@ def process_single_mgrs_tile(
     zarr_path = base_dir / tile_id / "zarr" / "HLS_monthly.zarr"
 
     try:
+        # Get S1-aligned grid parameters
+        s1_transform, s1_width, s1_height, _, _, s1_crs = build_s1_aligned_grid(
+            tile_id, target_res=30.0, align_pixels=True
+        )
+
+        # Extract EPSG code from CRS string (e.g., "EPSG:32646" -> 32646)
+        s1_epsg = int(s1_crs.split(":")[-1])
+
         # Spatial metadata (needed once to open/create the Zarr store)
         spatial_meta = SpatialMeta(
-            crs_epsg=tile_utm_epsg(tile_id),
-            transform=tile_affine_transform(tile_id),
+            crs_epsg=s1_epsg,
+            transform=s1_transform,
+            width=s1_width,
+            height=s1_height,
         )
 
         if do_zarr:
@@ -432,7 +487,16 @@ def run_multi_mgrs_monthly_workflow(config_path: str | Path) -> dict[str, Any]:
             results[tile_id] = process_single_mgrs_tile(tile_id, time_ranges, config)
             gc.collect()
 
-    # 8. Summary
+    # 8. Merge per-tile catalogs into global catalog
+    try:
+        from hlsgrits.canonical_catalog import merge_tile_catalogs
+        output_root = Path(config["output"]["base_dir"])
+        merge_tile_catalogs(output_root)
+        logger.info("Global catalog merged: %s/catalog.parquet", output_root)
+    except Exception as e:
+        logger.warning("Failed to merge catalogs: %s", e)
+
+    # 9. Summary
     n_total = len(results)
     n_success = sum(1 for r in results.values() if r.get("status") == "success")
     n_failed = n_total - n_success
@@ -451,5 +515,292 @@ def run_multi_mgrs_monthly_workflow(config_path: str | Path) -> dict[str, Any]:
                 logger.warning("  %s: %s", tid, r.get("error", "unknown error"))
 
     logger.info("=" * 60)
+
+    return results
+
+
+# ---------------------------------------------------------------------------
+# Scene-level workflow (new)
+# ---------------------------------------------------------------------------
+
+def run_scenes_download_workflow(config_path: str | Path) -> dict[str, Any]:
+    """
+    Scene-download workflow: Config → MGRS tiles → Individual scene downloads.
+
+    Downloads and stores individual HLS observations per MGRS tile, organized by
+    product and acquisition time, with per-scene STAC metadata and catalog index.
+
+    Args:
+        config_path: Path to YAML configuration file.
+
+    Returns:
+        Dict mapping tile_id → result dict with keys:
+            - tile_id: str
+            - status: "success" | "failed"
+            - n_scenes_ok: int
+            - n_scenes_fail: int
+            - error: str or None
+    """
+    try:
+        from rich.progress import Progress, BarColumn, TextColumn, TimeElapsedColumn
+        from rich.console import Console
+
+        HAS_RICH = True
+        console = Console(legacy_windows=True)
+    except ImportError:
+        HAS_RICH = False
+        console = None
+
+    from hlsgrits.hls_search import search_hls_granules
+    from hlsgrits.scene_downloader import SceneDownloader
+    from hlsgrits.time_utils import parse_time_range_config
+
+    # 1. Load config
+    config = load_config(config_path)
+
+    # 2. Setup logging
+    log_file, _ = setup_logging(config)
+    logger.info("Log file: %s", log_file)
+
+    # 2.5. Validate scenes configuration
+    _validate_scenes_config(config)
+
+    # 3. Enumerate tiles
+    tile_ids = enumerate_mgrs_tiles(config)
+    logger.info("MGRS tiles for scene download: %s", tile_ids)
+
+    # Log output base directory
+    _base_dir = Path(config.get("output", {}).get("base_dir", "./output"))
+    logger.info("Output base directory: %s", _base_dir)
+
+    # Log output base directory
+    base_dir_root = Path(config.get("output", {}).get("base_dir", "./output"))
+    logger.info("Output base directory: %s", base_dir_root)
+
+    # 4. Parse time ranges
+    time_ranges = parse_time_range_config(config)
+    logger.info("Time ranges: %s", time_ranges)
+
+    # 5. Parallel config
+    parallel_cfg = config.get("parallel", {})
+    parallel_enabled = parallel_cfg.get("enabled", False)
+    max_workers = int(parallel_cfg.get("max_workers", 4))
+
+    results: dict[str, Any] = {}
+
+    # 6. Process scenes for each tile
+    def process_scenes_for_tile(tile_id: str) -> dict[str, Any]:
+        """Process all scenes for a single tile."""
+        try:
+            logger.info("=" * 60)
+            logger.info("Processing scenes for tile: %s", tile_id)
+            logger.info("=" * 60)
+
+            base_dir = Path(config.get("output", {}).get("base_dir", "./output"))
+            roi_cfg = config.get("roi", {})
+            processing_cfg = config.get("processing", {})
+            scenes_cfg = config.get("scenes", {})
+
+            products = processing_cfg.get("products", ["HLSL30", "HLSS30"])
+            cloud_cover_max = float(roi_cfg.get("search_cloud_cover_max", 80.0))
+            download_mode = scenes_cfg.get("download_mode", "batch")
+
+            downloader = SceneDownloader(config, tile_id, base_dir)
+
+            n_scenes_ok = 0
+            n_scenes_fail = 0
+            n_granules_found = 0
+            scene_details = []
+
+            # Iterate over time ranges
+            for start_str, end_str in time_ranges:
+                logger.info(
+                    "Searching scenes for %s (%s to %s)",
+                    tile_id, start_str, end_str,
+                )
+
+                granules = search_hls_granules(
+                    tile_id=tile_id,
+                    start_date=start_str,
+                    end_date=end_str,
+                    products=products,
+                    cloud_cover_max=cloud_cover_max,
+                    config=config,
+                )
+
+                logger.info(
+                    "Found %d granules for %s (%s – %s)",
+                    len(granules), tile_id, start_str, end_str,
+                )
+
+                n_granules_found += len(granules)
+
+                if not granules:
+                    continue
+
+                # Download scenes
+                results_list = downloader.download_scenes(granules, skip_existing=True)
+                for result in results_list:
+                    if result.status in ("ok", "partial"):
+                        n_scenes_ok += 1
+                    else:
+                        n_scenes_fail += 1
+                    scene_details.append({
+                        "granule_id": result.granule_id,
+                        "status": result.status,
+                        "valid_pct": result.valid_pixel_pct,
+                        "error": result.error,
+                    })
+
+            # Build scenes Zarr from downloaded COGs (optional)
+            zarr_scenes_config = scenes_cfg.get("zarr_scenes", {})
+            zarr_enabled = zarr_scenes_config.get("enabled", False)
+
+            if zarr_enabled:
+                from hlsgrits.scene_zarr import build_scenes_zarr_from_disk
+
+                logger.info("Building scenes Zarr store for tile %s...", tile_id)
+                try:
+                    build_scenes_zarr_from_disk(base_dir, tile_id, config)
+
+                    # Verify Zarr store was created successfully
+                    zarr_path = base_dir / tile_id / "zarr" / "HLS_scenes.zarr"
+                    if zarr_path.exists():
+                        try:
+                            import xarray as xr
+                            ds = xr.open_zarr(str(zarr_path))
+                            n_times = ds.dims.get("time", 0)
+                            n_bands = len(ds.data_vars)
+                            logger.info(
+                                "Zarr store created successfully: %d time steps, %d bands",
+                                n_times, n_bands
+                            )
+                            ds.close()
+                        except Exception as verify_err:
+                            logger.warning("Zarr verification failed: %s", verify_err)
+                    else:
+                        logger.warning("Zarr build completed but store not found at %s", zarr_path)
+
+                except Exception as e:
+                    logger.warning("Failed to build scenes Zarr: %s", e)
+            else:
+                logger.info(
+                    "Scene Zarr generation is DISABLED. To enable, add 'zarr_scenes.enabled: true' "
+                    "under the 'scenes:' section in your config file."
+                )
+
+            logger.info(
+                "Tile %s complete: ok=%d fail=%d",
+                tile_id, n_scenes_ok, n_scenes_fail,
+            )
+
+            tile_scenes_dir = str(base_dir / tile_id / "scenes")
+            logger.info("Tile %s scene output directory: %s", tile_id, tile_scenes_dir)
+
+            # Report failure if no scenes downloaded successfully
+            if n_scenes_ok == 0 and n_scenes_fail > 0:
+                tile_status = "failed"
+                tile_error = f"All {n_scenes_fail} scenes failed to download"
+            else:
+                tile_status = "success"
+                tile_error = None
+
+            return {
+                "tile_id": tile_id,
+                "status": tile_status,
+                "n_scenes_ok": n_scenes_ok,
+                "n_scenes_fail": n_scenes_fail,
+                "n_granules_found": n_granules_found,
+                "scene_details": scene_details,
+                "output_dir": tile_scenes_dir,
+                "error": tile_error,
+            }
+
+        except Exception as e:
+            logger.error("Tile %s failed: %s", tile_id, e, exc_info=True)
+            return {
+                "tile_id": tile_id,
+                "status": "failed",
+                "n_scenes_ok": 0,
+                "n_scenes_fail": 0,
+                "error": str(e),
+            }
+
+    # 7. Parallel or serial processing
+    if parallel_enabled and len(tile_ids) > 1:
+        logger.info("Parallel scene download: %d workers", max_workers)
+
+        with ProcessPoolExecutor(max_workers=max_workers) as executor:
+            futures = {
+                executor.submit(process_scenes_for_tile, tile_id): tile_id
+                for tile_id in tile_ids
+            }
+
+            if HAS_RICH:
+                with Progress(
+                    TextColumn("[progress.description]{task.description}"),
+                    BarColumn(),
+                    "[progress.percentage]{task.percentage:>3.0f}%",
+                    TimeElapsedColumn(),
+                    console=console,
+                ) as progress:
+                    task_id = progress.add_task(
+                        f"Downloading scenes for {len(tile_ids)} tiles",
+                        total=len(futures),
+                    )
+                    for future in as_completed(futures):
+                        tile_id = futures[future]
+                        try:
+                            results[tile_id] = future.result()
+                        except Exception as e:
+                            results[tile_id] = {
+                                "tile_id": tile_id,
+                                "status": "failed",
+                                "error": str(e),
+                            }
+                            logger.error("Worker exception for %s: %s", tile_id, e)
+                        progress.update(task_id, advance=1)
+            else:
+                for future in as_completed(futures):
+                    tile_id = futures[future]
+                    try:
+                        results[tile_id] = future.result()
+                    except Exception as e:
+                        results[tile_id] = {
+                            "tile_id": tile_id,
+                            "status": "failed",
+                            "error": str(e),
+                        }
+    else:
+        # Serial mode
+        logger.info("Serial scene download (%d tile(s))", len(tile_ids))
+        for tile_id in tile_ids:
+            results[tile_id] = process_scenes_for_tile(tile_id)
+            gc.collect()
+
+    # 8. Summary
+    n_total = len(results)
+    n_success = sum(1 for r in results.values() if r.get("status") == "success")
+    n_failed = n_total - n_success
+
+    logger.info("=" * 60)
+    logger.info("Scene Download Summary")
+    logger.info("=" * 60)
+    logger.info("  Total tiles: %d", n_total)
+    logger.info("  Success: %d", n_success)
+    logger.info("  Failed: %d", n_failed)
+
+    for tile_id, result in sorted(results.items()):
+        if result.get("status") != "success":
+            logger.warning(
+                "  %s: %s", tile_id, result.get("error", "unknown error")
+            )
+
+    logger.info("=" * 60)
+    logger.info("Log file: %s", log_file)
+
+    # Add log_file to each result dict for CLI display
+    for tile_id in results:
+        results[tile_id]["log_file"] = log_file
 
     return results

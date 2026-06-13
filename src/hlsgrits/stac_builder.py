@@ -343,18 +343,25 @@ def write_stac_collection(
 
     tiles = sorted(df["tile_id"].unique().tolist())
 
-    # Item links
+    # Item links: include both scenes and monthly items per tile
     item_links = []
-    for _, row in df.iterrows():
-        t_id = row["tile_id"]
-        month = str(row["month"])
-        item_id = f"{t_id}_HLS_Monthly_{month}"
+    for tile_id in tiles:
+        # Scenes item
         item_links.append(
             {
                 "rel": "item",
-                "href": f"./{t_id}/{item_id}.json",
+                "href": f"./{tile_id}/{tile_id}_HLS_scenes.json",
                 "type": "application/geo+json",
-                "title": item_id,
+                "title": f"{tile_id}_HLS_scenes",
+            }
+        )
+        # Monthly item
+        item_links.append(
+            {
+                "rel": "item",
+                "href": f"./{tile_id}/{tile_id}_HLS_monthly.json",
+                "type": "application/geo+json",
+                "title": f"{tile_id}_HLS_monthly",
             }
         )
 
@@ -415,12 +422,261 @@ def write_stac_collection(
 
 
 # ---------------------------------------------------------------------------
+# Per-Product Items (Scenes and Monthly Zarr datacubes)
+# ---------------------------------------------------------------------------
+
+def write_scenes_product_item(
+    tile_id: str,
+    zarr_store_path: str,
+    catalog_df: pd.DataFrame,
+    output_root: str,
+) -> str | None:
+    """
+    Write a STAC Item JSON describing the scenes-level Zarr datacube for one tile.
+
+    The item describes the full (time, y, x) Zarr extent, not individual scenes.
+
+    Args:
+        tile_id: MGRS tile ID (e.g., '50SKE').
+        zarr_store_path: Path to zarr/HLS_scenes.zarr (relative to tile root or absolute).
+        catalog_df: DataFrame of catalog records for scenes (filtered product_type="scenes").
+        output_root: Root output directory.
+
+    Returns:
+        Path to the written STAC Item, or None on failure.
+    """
+    if catalog_df.empty:
+        logger.debug("No scenes records for tile %s", tile_id)
+        return None
+
+    try:
+        # Use first record to get spatial metadata
+        first_row = catalog_df.iloc[0]
+        crs = first_row.get("crs", "EPSG:32650")
+        width = int(first_row.get("width", 3660))
+        height = int(first_row.get("height", 3660))
+        transform = list(first_row.get("transform", [30.0, 0.0, 0.0, 0.0, -30.0, 0.0]))
+
+        bbox, geometry = _utm_extent_to_wgs84(transform, width, height, crs)
+
+        # Temporal extent from scenes
+        times = pd.to_datetime(catalog_df["datetime"])
+        t_start = times.min().strftime("%Y-%m-%dT%H:%M:%SZ")
+        t_end = times.max().strftime("%Y-%m-%dT%H:%M:%SZ")
+        n_scenes = len(catalog_df)
+
+        x_min = transform[2]
+        x_max = transform[2] + transform[0] * width
+        y_max = transform[5]
+        y_min = transform[5] + transform[4] * height
+        pixel_size = abs(transform[0])
+        epsg = _epsg_int(crs)
+
+        item_id = f"{tile_id}_HLS_scenes"
+        bands = ["B02", "B03", "B04", "B05", "B06", "B07", "Fmask", "NDVI", "EVI", "NDWI", "NDBI", "NBR"]
+
+        item = {
+            "stac_version": STAC_VERSION,
+            "stac_extensions": [DATACUBE_EXTENSION_URI],
+            "type": "Feature",
+            "id": item_id,
+            "geometry": geometry,
+            "bbox": bbox,
+            "properties": {
+                "start_datetime": t_start,
+                "end_datetime": t_end,
+                "platform": "harmonized-landsat-sentinel-2",
+                "instruments": ["oli", "tirs", "msi"],
+                "mgrs:tile_id": tile_id,
+                "hls:product_type": "scenes",
+                "hls:n_observations": n_scenes,
+                "cube:dimensions": {
+                    "x": {
+                        "type": "spatial",
+                        "axis": "x",
+                        "extent": [round(x_min, 3), round(x_max, 3)],
+                        "step": pixel_size,
+                        "reference_system": epsg,
+                    },
+                    "y": {
+                        "type": "spatial",
+                        "axis": "y",
+                        "extent": [round(y_min, 3), round(y_max, 3)],
+                        "step": pixel_size,
+                        "reference_system": epsg,
+                    },
+                    "time": {
+                        "type": "temporal",
+                        "extent": [t_start, t_end],
+                        "step": None,  # Irregular time steps
+                    },
+                    "spectral": {
+                        "type": "bands",
+                        "values": bands,
+                    },
+                },
+            },
+            "assets": {
+                "zarr": {
+                    "href": "./zarr/HLS_scenes.zarr",
+                    "type": "application/vnd+zarr",
+                    "roles": ["data"],
+                    "title": f"Scene-level Zarr time series ({n_scenes} observations)",
+                }
+            },
+            "links": [
+                {"rel": "self", "href": f"./{item_id}.json"},
+                {"rel": "collection", "href": "../collection.json"},
+                {"rel": "root", "href": "../collection.json"},
+            ],
+        }
+
+        tile_dir = os.path.join(output_root, tile_id)
+        os.makedirs(tile_dir, exist_ok=True)
+        item_path = os.path.join(tile_dir, f"{item_id}.json")
+        with open(item_path, "w", encoding="utf-8") as f:
+            json.dump(item, f, indent=2, ensure_ascii=False)
+
+        logger.debug("STAC scenes item written: %s", item_path)
+        return item_path
+
+    except Exception as e:
+        logger.warning("Failed to write scenes item for tile %s: %s", tile_id, e)
+        return None
+
+
+def write_monthly_product_item(
+    tile_id: str,
+    zarr_store_path: str,
+    catalog_df: pd.DataFrame,
+    output_root: str,
+) -> str | None:
+    """
+    Write a STAC Item JSON describing the monthly-composite Zarr datacube for one tile.
+
+    The item describes the full (time, y, x) Zarr extent, not individual months.
+
+    Args:
+        tile_id: MGRS tile ID (e.g., '50SKE').
+        zarr_store_path: Path to zarr/HLS_monthly.zarr (relative or absolute).
+        catalog_df: DataFrame of catalog records for monthly (filtered product_type="monthly").
+        output_root: Root output directory.
+
+    Returns:
+        Path to the written STAC Item, or None on failure.
+    """
+    if catalog_df.empty:
+        logger.debug("No monthly records for tile %s", tile_id)
+        return None
+
+    try:
+        # Use first record to get spatial metadata
+        first_row = catalog_df.iloc[0]
+        crs = first_row.get("crs", "EPSG:32650")
+        width = int(first_row.get("width", 3660))
+        height = int(first_row.get("height", 3660))
+        transform = list(first_row.get("transform", [30.0, 0.0, 0.0, 0.0, -30.0, 0.0]))
+
+        bbox, geometry = _utm_extent_to_wgs84(transform, width, height, crs)
+
+        # Temporal extent from monthly
+        months = pd.to_datetime(catalog_df["month"])
+        t_start = months.min().strftime("%Y-%m-01T00:00:00Z")
+        t_end = months.max().strftime("%Y-%m-01T00:00:00Z")
+        n_months = len(catalog_df)
+
+        x_min = transform[2]
+        x_max = transform[2] + transform[0] * width
+        y_max = transform[5]
+        y_min = transform[5] + transform[4] * height
+        pixel_size = abs(transform[0])
+        epsg = _epsg_int(crs)
+
+        item_id = f"{tile_id}_HLS_monthly"
+        bands = ["B02", "B03", "B04", "B05", "B06", "B07", "NDVI", "EVI", "NDWI", "NDBI", "NBR", "valid_obs", "data_source"]
+        composite_method = first_row.get("composite_method", "median")
+
+        item = {
+            "stac_version": STAC_VERSION,
+            "stac_extensions": [DATACUBE_EXTENSION_URI],
+            "type": "Feature",
+            "id": item_id,
+            "geometry": geometry,
+            "bbox": bbox,
+            "properties": {
+                "start_datetime": t_start,
+                "end_datetime": t_end,
+                "platform": "harmonized-landsat-sentinel-2",
+                "instruments": ["oli", "tirs", "msi"],
+                "mgrs:tile_id": tile_id,
+                "hls:product_type": "monthly",
+                "hls:n_composites": n_months,
+                "hls:composite_method": composite_method,
+                "cube:dimensions": {
+                    "x": {
+                        "type": "spatial",
+                        "axis": "x",
+                        "extent": [round(x_min, 3), round(x_max, 3)],
+                        "step": pixel_size,
+                        "reference_system": epsg,
+                    },
+                    "y": {
+                        "type": "spatial",
+                        "axis": "y",
+                        "extent": [round(y_min, 3), round(y_max, 3)],
+                        "step": pixel_size,
+                        "reference_system": epsg,
+                    },
+                    "time": {
+                        "type": "temporal",
+                        "extent": [t_start, t_end],
+                        "step": "P1M",
+                    },
+                    "spectral": {
+                        "type": "bands",
+                        "values": bands,
+                    },
+                },
+            },
+            "assets": {
+                "zarr": {
+                    "href": "./zarr/HLS_monthly.zarr",
+                    "type": "application/vnd+zarr",
+                    "roles": ["data"],
+                    "title": f"Monthly composite Zarr time series ({n_months} months)",
+                }
+            },
+            "links": [
+                {"rel": "self", "href": f"./{item_id}.json"},
+                {"rel": "collection", "href": "../collection.json"},
+                {"rel": "root", "href": "../collection.json"},
+            ],
+        }
+
+        tile_dir = os.path.join(output_root, tile_id)
+        os.makedirs(tile_dir, exist_ok=True)
+        item_path = os.path.join(tile_dir, f"{item_id}.json")
+        with open(item_path, "w", encoding="utf-8") as f:
+            json.dump(item, f, indent=2, ensure_ascii=False)
+
+        logger.debug("STAC monthly item written: %s", item_path)
+        return item_path
+
+    except Exception as e:
+        logger.warning("Failed to write monthly item for tile %s: %s", tile_id, e)
+        return None
+
+
+# ---------------------------------------------------------------------------
 # Rebuild from catalog
 # ---------------------------------------------------------------------------
 
 def rebuild_stac_from_catalog(output_root: str) -> None:
     """
     Rebuild all STAC Item JSONs and collection.json from catalog.parquet.
+
+    Generates per-product items (one for scenes, one for monthly per tile)
+    that describe the Zarr datacube extents, plus a global collection.
 
     Called by 'hlsgrits catalog rebuild' to resync STAC metadata after
     manual file changes or partial re-processing runs.
@@ -434,18 +690,32 @@ def rebuild_stac_from_catalog(output_root: str) -> None:
         return
 
     df = pd.read_parquet(catalog_path)
-    logger.info("Rebuilding %d STAC Items from catalog...", len(df))
+    logger.info("Rebuilding STAC Items from catalog (%d records)...", len(df))
 
-    ok = 0
-    for _, row in df.iterrows():
-        try:
-            write_stac_item(row.to_dict(), output_root)
-            ok += 1
-        except Exception as e:
-            logger.warning(
-                "Item failed for %s %s: %s",
-                row.get("tile_id"), row.get("month"), e,
+    # Group by tile and product type
+    tiles = df["tile_id"].unique()
+    items_written = 0
+
+    for tile_id in tiles:
+        tile_df = df[df["tile_id"] == tile_id]
+
+        # Scenes product item (per-tile)
+        scenes_df = tile_df[tile_df["product_type"] == "scenes"]
+        if not scenes_df.empty:
+            result = write_scenes_product_item(
+                tile_id, f"{tile_id}/zarr/HLS_scenes.zarr", scenes_df, output_root
             )
+            if result:
+                items_written += 1
 
-    logger.info("STAC Items written: %d/%d", ok, len(df))
+        # Monthly product item (per-tile)
+        monthly_df = tile_df[tile_df["product_type"] == "monthly"]
+        if not monthly_df.empty:
+            result = write_monthly_product_item(
+                tile_id, f"{tile_id}/zarr/HLS_monthly.zarr", monthly_df, output_root
+            )
+            if result:
+                items_written += 1
+
+    logger.info("STAC Items written: %d (2 per tile)", items_written)
     write_stac_collection(df, output_root)
