@@ -382,11 +382,215 @@ def cmd_mosaic(args) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Scene commands (NEW)
+# ---------------------------------------------------------------------------
+
+def cmd_scenes_download(args) -> None:
+    """Download individual HLS scenes for specified date range."""
+    from hlsgrits.workflow import run_scenes_download_workflow
+
+    config_path = Path(args.config)
+    if not config_path.exists():
+        _print(f"[red]ERROR: Config file not found: {config_path}[/red]")
+        sys.exit(1)
+
+    _rule("HLS-GRiTS: Scene Downloader")
+    _print(f"Config: {config_path}")
+
+    # Show output directory from config before starting
+    try:
+        from hlsgrits.workflow import load_config
+        _cfg = load_config(config_path)
+        _base_dir = _cfg.get("output", {}).get("base_dir", "(not set)")
+        _print(f"Output directory : {_base_dir}")
+    except Exception:
+        pass
+
+    import pandas as pd
+
+    start_time = pd.Timestamp.now()
+    results = run_scenes_download_workflow(config_path)
+    duration = pd.Timestamp.now() - start_time
+
+    success_count = sum(1 for r in results.values() if r.get("status") == "success")
+    failed_count = len(results) - success_count
+    total_scenes_ok = sum(r.get("n_scenes_ok", 0) for r in results.values())
+    total_scenes_fail = sum(r.get("n_scenes_fail", 0) for r in results.values())
+
+    _rule("Scene Download Summary")
+    _print(f"Total tiles      : {len(results)}")
+    _print(f"Success          : {success_count}")
+    _print(f"Failed           : {failed_count}")
+    _print(f"Total scenes ok  : {total_scenes_ok}")
+    _print(f"Total scenes fail: {total_scenes_fail}")
+    _print(f"Output directory : {_base_dir}")
+    _print(f"Total time       : {duration}")
+
+    # Extract and display log file path
+    log_file = None
+    for r in results.values():
+        if r.get("log_file"):
+            log_file = r.get("log_file")
+            break
+    if log_file:
+        _print(f"Log file         : {log_file}")
+
+    # Per-tile scene summary
+    for tile_id, r in results.items():
+        n_found = r.get("n_granules_found", 0)
+        tile_out = r.get("output_dir", "")
+        _print(
+            f"\n  Tile {tile_id}: {n_found} granules found, "
+            f"{r.get('n_scenes_ok', 0)} ok, "
+            f"{r.get('n_scenes_fail', 0)} failed"
+            + (f"\n  Output: {tile_out}" if tile_out else "")
+        )
+        # Per-scene detail
+        details = r.get("scene_details", [])
+        for d in details:
+            gid = d.get("granule_id", "")
+            status = d.get("status", "")
+            valid_pct = d.get("valid_pct", float("nan"))
+            error = d.get("error", "")
+            if status in ("ok", "partial"):
+                _print(f"    [OK]   {gid} (valid={valid_pct:.1f}%)")
+            else:
+                _print(f"    [SKIP] {gid} -- {error}")
+
+    if all(r.get("status") == "success" for r in results.values()):
+        _print("[bold green]Scene download completed successfully.[/bold green]")
+        sys.exit(0)
+    else:
+        log_file_msg = ""
+        for r in results.values():
+            if r.get("log_file"):
+                log_file_msg = f"\n  Log file: {r.get('log_file')}"
+                break
+        _print(
+            "[bold yellow]WARNING: Some tiles failed. "
+            f"Check logs for details.{log_file_msg}[/bold yellow]"
+        )
+        sys.exit(1)
+
+
+def cmd_scenes_search(args) -> None:
+    """Search for available HLS scenes without downloading."""
+    from hlsgrits.hls_search import search_hls_granules
+    from hlsgrits.workflow import load_config
+
+    config_path = Path(args.config)
+    if not config_path.exists():
+        _print(f"[red]ERROR: Config file not found: {config_path}[/red]")
+        sys.exit(1)
+
+    config = load_config(config_path)
+    tile_id = args.tile.upper()
+    max_cloud = float(args.max_cloud) if args.max_cloud else 50.0
+
+    _rule(f"Scene Search: {tile_id}")
+    _print(f"Date range: {args.start} to {args.end}")
+    _print(f"Max cloud cover: {max_cloud}%\n")
+
+    try:
+        granules = search_hls_granules(
+            tile_id=tile_id,
+            start_date=args.start,
+            end_date=args.end,
+            products=config.get("processing", {}).get("products", ["HLSL30", "HLSS30"]),
+            cloud_cover_max=max_cloud,
+        )
+
+        _print(f"[green]Found {len(granules)} scene(s)[/green]\n")
+
+        for g in granules[:20]:  # Show first 20
+            _print(
+                f"  {g.granule_id} | Cloud: {g.cloud_cover:.1f}% | {g.product}"
+            )
+
+        if len(granules) > 20:
+            _print(f"  ... and {len(granules) - 20} more")
+
+        sys.exit(0)
+    except Exception as e:
+        _print(f"[red]ERROR: {e}[/red]")
+        import traceback
+
+        traceback.print_exc()
+        sys.exit(1)
+
+
+def cmd_scenes_catalog(args) -> None:
+    """Inspect per-tile scene catalog."""
+    import pandas as pd
+    from hlsgrits.canonical_catalog import load_tile_catalog
+
+    output_dir = Path(args.output_dir)
+    tile_id = args.tile.upper()
+
+    _rule(f"Scene Catalog: {tile_id}")
+
+    df = load_tile_catalog(output_dir, tile_id)
+
+    # Filter for scenes records only
+    df = df[df["product_type"] == "scenes"]
+
+    if df.empty:
+        _print(f"[yellow]No scenes found for tile {tile_id}[/yellow]")
+        sys.exit(0)
+
+    _print(f"Total scenes: {len(df)}")
+    _print(f"Date range: {df['datetime'].min()} to {df['datetime'].max()}")
+    _print(f"Storage: {df['file_size_mb'].sum():.1f} MB\n")
+
+    if HAS_RICH and console:
+        from rich.table import Table
+
+        table = Table(title="Scenes", show_header=True, header_style="bold cyan")
+        table.add_column("Granule ID", style="cyan", width=40)
+        table.add_column("Sensor", width=8)
+        table.add_column("Date", width=12)
+        table.add_column("Cloud %", justify="right", width=8)
+        table.add_column("Valid %", justify="right", width=8)
+        table.add_column("Status", width=10)
+
+        for _, row in df.iterrows():
+            table.add_row(
+                str(row["granule_id"])[:40] if pd.notna(row["granule_id"]) else "N/A",
+                str(row["sensor"]) if pd.notna(row["sensor"]) else "N/A",
+                str(row["datetime"].date()) if pd.notna(row["datetime"]) else "N/A",
+                f"{row['cloud_cover']:.1f}" if pd.notna(row["cloud_cover"]) else "N/A",
+                (
+                    f"{row['valid_pixel_pct']:.1f}"
+                    if pd.notna(row["valid_pixel_pct"])
+                    else "N/A"
+                ),
+                str(row["status"]) if pd.notna(row["status"]) else "unknown",
+            )
+
+        console.print(table)
+    else:
+        for _, row in df.iterrows():
+            _print(
+                f"  {row['granule_id']} | {row['sensor']} | "
+                f"Cloud: {row['cloud_cover']:.1f}% | Status: {row['status']}"
+            )
+
+    sys.exit(0)
+
+
+# ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
 
 def main() -> None:
     """CLI entry point (called by hlsgrits console script)."""
+    # Initialize SSL/truststore early before any HTTPS connections
+    try:
+        import truststore
+        truststore.inject_into_ssl()
+    except ImportError:
+        pass
+
     parser = argparse.ArgumentParser(
         prog="hlsgrits",
         description="HLS-GRiTS-core: Monthly HLS composite processor (COG + Zarr)",
@@ -492,6 +696,38 @@ Examples:
         help="Filter tiles by MGRS prefix (e.g. 50S)"
     )
     p_mosaic.set_defaults(func=cmd_mosaic)
+
+    # ── scenes ────────────────────────────────────────────────────────────────
+    p_scenes = subparsers.add_parser("scenes", help="Single-scene download and management")
+    scenes_sub = p_scenes.add_subparsers(dest="scenes_cmd", help="Scene operations")
+
+    p = scenes_sub.add_parser(
+        "download",
+        help="Download individual HLS scenes for specified date range"
+    )
+    p.add_argument("--config", required=True, help="Path to YAML config file")
+    p.set_defaults(func=cmd_scenes_download)
+
+    p = scenes_sub.add_parser(
+        "search",
+        help="Search for available HLS scenes (CMR query, no download)"
+    )
+    p.add_argument("--config", required=True, help="Path to YAML config file")
+    p.add_argument("--tile", required=True, help="MGRS tile ID (e.g. 50SKE)")
+    p.add_argument("--start", required=True, help="Start date (YYYY-MM-DD)")
+    p.add_argument("--end", required=True, help="End date (YYYY-MM-DD)")
+    p.add_argument(
+        "--max-cloud", default=50, help="Maximum cloud cover %% (default: 50)"
+    )
+    p.set_defaults(func=cmd_scenes_search)
+
+    p = scenes_sub.add_parser(
+        "catalog",
+        help="Inspect per-tile scene catalog (index.parquet)"
+    )
+    p.add_argument("--tile", required=True, help="MGRS tile ID (e.g. 50SKE)")
+    p.add_argument("--output-dir", required=True, help="Output root directory")
+    p.set_defaults(func=cmd_scenes_catalog)
 
     # ── dispatch ──────────────────────────────────────────────────────────────
     args = parser.parse_args()

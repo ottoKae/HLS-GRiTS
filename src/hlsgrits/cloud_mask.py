@@ -155,6 +155,78 @@ def estimate_cloud_fraction(fmask: NDArray[np.uint8]) -> float:
     return n_cloud / n_valid
 
 
+def make_valid_mask_bitfield(
+    fmask: NDArray[np.uint8],
+    reject_bits: list[int] | tuple[int, ...] = (1, 2, 3),
+) -> NDArray[np.bool_]:
+    """
+    Create valid-pixel mask using bitfield interpretation of HLS v2.0 Fmask.
+
+    HLS v2.0 Fmask bit layout:
+        Bit 0 = Cirrus (reserved)
+        Bit 1 = Cloud
+        Bit 2 = Adjacent to cloud/shadow
+        Bit 3 = Cloud shadow
+        Bit 4 = Snow/Ice
+        Bit 5 = Water
+        Bits 6-7 = Aerosol level (00=climatology, 01=low, 10=moderate, 11=high)
+
+    A pixel is INVALID if ANY of the reject_bits are set.
+    Fill value (255) is always invalid.
+
+    Args:
+        fmask: 2-D uint8 array of Fmask values, shape (H, W).
+        reject_bits: Bit positions that indicate bad quality.
+            Default (1, 2, 3) rejects cloud, adjacent, shadow.
+
+    Returns:
+        Boolean array of shape (H, W). True = valid pixel.
+
+    Example:
+        >>> fmask = np.array([[0, 64, 2, 128, 255]], dtype=np.uint8)
+        >>> make_valid_mask_bitfield(fmask, reject_bits=[1, 2, 3])
+        array([[ True,  True, False,  True, False]])
+    """
+    reject_mask = 0
+    for bit in reject_bits:
+        reject_mask |= (1 << bit)
+
+    valid = (fmask.astype(np.uint8) & reject_mask) == 0
+    valid &= (fmask != FMASK_FILL)
+    return valid
+
+
+def make_valid_mask_from_config(
+    fmask: NDArray[np.uint8],
+    config: dict,
+) -> NDArray[np.bool_]:
+    """
+    Route to the correct masking algorithm based on config fmask_mode.
+
+    Supports two modes:
+        - "bitfield" (default): Uses bitwise operations per HLS v2.0 spec.
+          Controlled by config["processing"]["fmask_reject_bits"].
+        - "discrete": Uses class-value comparison (legacy).
+          Controlled by config["processing"]["cloud_mask_flags"].
+
+    Args:
+        fmask: 2-D uint8 Fmask array, shape (H, W).
+        config: Full application config dict.
+
+    Returns:
+        Boolean array of shape (H, W). True = valid pixel.
+    """
+    processing = config.get("processing", {})
+    mode = processing.get("fmask_mode", "bitfield")
+
+    if mode == "bitfield":
+        reject_bits = processing.get("fmask_reject_bits", [1, 2, 3])
+        return make_valid_mask_bitfield(fmask, reject_bits)
+    else:
+        flags = processing.get("cloud_mask_flags", [0, 1])
+        return make_valid_mask(fmask, tuple(flags))
+
+
 def count_valid_pixels(fmask: NDArray[np.uint8],
                        valid_flags: tuple[int, ...] | list[int] = DEFAULT_VALID_FLAGS
                        ) -> int:

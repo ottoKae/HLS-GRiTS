@@ -160,7 +160,7 @@ def _discover_data_variables(g) -> list[str]:
     """
     skip_coords = {"time", "x", "y"}
     data_vars = []
-    for name in g.array_keys():
+    for name, _ in g.arrays():
         if name in skip_coords:
             continue
         arr = g[name]

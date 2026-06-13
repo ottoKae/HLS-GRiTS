@@ -18,6 +18,7 @@ Granule ID format:
 from __future__ import annotations
 
 import re
+import warnings
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Literal
@@ -117,17 +118,14 @@ class HLSGranule:
 _AUTH_DONE = False
 
 
-def _ensure_earthaccess_auth() -> None:
+def _ensure_earthaccess_auth(config: dict | None = None) -> None:
     """
     Authenticate with NASA Earthdata (once per process).
 
-    Attempts authentication in order:
-        1. ~/.netrc credentials file
-        2. EARTHDATA_USERNAME / EARTHDATA_PASSWORD environment variables
-        3. Interactive prompt (only in TTY sessions)
+    Applies network configuration (SSL, proxy) before attempting login.
 
-    Raises:
-        RuntimeError: If authentication fails with all available strategies.
+    Args:
+        config: Optional config dict for network settings (proxy, SSL certs).
     """
     global _AUTH_DONE
     if _AUTH_DONE:
@@ -142,6 +140,11 @@ def _ensure_earthaccess_auth() -> None:
         ) from e
 
     import os
+    from hlsgrits.network_config import configure_network, patch_earthaccess_session
+
+    # Apply network settings before any HTTPS call
+    if config:
+        configure_network(config)
 
     logger.info("Authenticating with NASA Earthdata...")
 
@@ -157,7 +160,8 @@ def _ensure_earthaccess_auth() -> None:
     except Exception as e:
         raise RuntimeError(
             f"NASA Earthdata authentication failed (strategy={strategy!r}): {e}\n"
-            "Set EARTHDATA_USERNAME / EARTHDATA_PASSWORD env vars, or configure ~/.netrc."
+            "Set EARTHDATA_USERNAME / EARTHDATA_PASSWORD env vars, or configure ~/.netrc.\n"
+            "If behind a proxy/firewall, add network: section to config YAML."
         ) from e
 
     # Validate that the auth object reports success; earthaccess.login() can
@@ -167,6 +171,9 @@ def _ensure_earthaccess_auth() -> None:
             "NASA Earthdata authentication failed: credentials rejected.\n"
             "Check EARTHDATA_USERNAME / EARTHDATA_PASSWORD or ~/.netrc content."
         )
+
+    # Patch earthaccess internals with our SSL/proxy settings
+    patch_earthaccess_session()
 
     _AUTH_DONE = True
     logger.info("Earthdata authentication successful (strategy=%s)", strategy)
@@ -208,7 +215,10 @@ def _parse_granule_id(granule_id: str) -> tuple[str, str, date] | None:
     return product, tile_id, acq_date
 
 
-def parse_granule_assets(earthaccess_result) -> dict[str, str]:
+def parse_granule_assets(
+    earthaccess_result,
+    download_method: str = "https",
+) -> dict[str, str]:
     """
     Extract band → URL mapping from an earthaccess search result item.
 
@@ -218,16 +228,26 @@ def parse_granule_assets(earthaccess_result) -> dict[str, str]:
 
     Args:
         earthaccess_result: A single item from earthaccess.search_data()
+        download_method: URL preference strategy.
+            "https" (default) — HTTPS URLs, works from anywhere.
+            "s3" — S3 direct access URIs, requires AWS us-west-2.
 
     Returns:
-        dict mapping band suffix → HTTPS URL
+        dict mapping band suffix → URL (HTTPS or S3 depending on method)
     """
     assets: dict[str, str] = {}
 
     try:
-        links = earthaccess_result.data_links(access="direct") or []
-        if not links:
+        if download_method == "s3":
+            # S3 direct access (in-cloud only, requires AWS us-west-2)
+            links = earthaccess_result.data_links(access="direct") or []
+            if not links:
+                links = earthaccess_result.data_links() or []
+        else:
+            # Default: HTTPS (works from anywhere, including local machines)
             links = earthaccess_result.data_links() or []
+            if not links:
+                links = earthaccess_result.data_links(access="direct") or []
     except Exception:
         links = []
 
@@ -245,6 +265,7 @@ def parse_granule_assets(earthaccess_result) -> dict[str, str]:
 def _result_to_granule(
     result,
     expected_tile_id: str,
+    download_method: str = "https",
 ) -> HLSGranule | None:
     """
     Convert a single earthaccess search result to an HLSGranule.
@@ -273,6 +294,10 @@ def _result_to_granule(
 
     # Filter to the requested tile
     if tile_id != expected_tile_id:
+        logger.debug(
+            "Granule %s tile mismatch: expected=%s actual=%s — skipping",
+            granule_id, expected_tile_id, tile_id,
+        )
         return None
 
     # Cloud cover — parse from structured AdditionalAttributes list
@@ -288,7 +313,7 @@ def _result_to_granule(
     except Exception:
         pass
 
-    assets = parse_granule_assets(result)
+    assets = parse_granule_assets(result, download_method=download_method)
 
     if not assets:
         logger.debug("No downloadable assets found for granule: %s", granule_id)
@@ -314,6 +339,7 @@ def search_hls_granules(
     end_date: str,
     products: list[str] | None = None,
     cloud_cover_max: float = 80.0,
+    config: dict | None = None,
 ) -> list[HLSGranule]:
     """
     Search NASA CMR for HLS granules covering a specific MGRS tile.
@@ -326,6 +352,7 @@ def search_hls_granules(
             Defaults to ['HLSL30', 'HLSS30'] (both Landsat and Sentinel-2).
         cloud_cover_max: Maximum scene-level cloud cover (0–100).
             Granules above this threshold are excluded.
+        config: Optional config dict for network settings (proxy, SSL certs).
 
     Returns:
         List of HLSGranule objects, sorted by acquisition date (ascending).
@@ -336,7 +363,7 @@ def search_hls_granules(
     if products is None:
         products = list(HLS_PRODUCTS)
 
-    _ensure_earthaccess_auth()
+    _ensure_earthaccess_auth(config=config)
 
     # Tile bounding box for spatial filter
     try:
@@ -352,19 +379,30 @@ def search_hls_granules(
 
     granules: list[HLSGranule] = []
 
+    # Determine download method from config (default: HTTPS, works from anywhere)
+    download_method = "https"
+    if config:
+        download_method = config.get("network", {}).get("download_method", "https")
+
     for product in products:
         if product not in HLS_PRODUCTS:
             logger.warning("Unknown product %s, skipping", product)
             continue
 
         try:
-            results = earthaccess.search_data(
-                short_name=product,
-                temporal=(start_date, end_date),
-                bounding_box=bbox,
-                cloud_cover=(0, int(cloud_cover_max)),
-                count=-1,    # return all matching granules
-            )
+            with warnings.catch_warnings():
+                warnings.filterwarnings(
+                    "ignore",
+                    category=FutureWarning,
+                    module="earthaccess",
+                )
+                results = earthaccess.search_data(
+                    short_name=product,
+                    temporal=(start_date, end_date),
+                    bounding_box=bbox,
+                    cloud_cover=(0, int(cloud_cover_max)),
+                    count=-1,    # return all matching granules
+                )
         except Exception as e:
             logger.error("earthaccess search failed for %s: %s", product, e)
             continue
@@ -374,10 +412,20 @@ def search_hls_granules(
             product, len(results), bbox,
         )
 
+        n_raw = len(results)
+        granules_before = len(granules)
         for result in results:
-            granule = _result_to_granule(result, tile_id)
+            granule = _result_to_granule(result, tile_id, download_method=download_method)
             if granule is not None:
                 granules.append(granule)
+
+        n_accepted = len(granules) - granules_before
+        n_dropped = n_raw - n_accepted
+        if n_dropped > 0:
+            logger.info(
+                "%s: %d raw results, %d accepted, %d dropped (tile mismatch or no assets) for %s",
+                product, n_raw, n_accepted, n_dropped, tile_id,
+            )
 
     # Sort by date
     granules.sort()
