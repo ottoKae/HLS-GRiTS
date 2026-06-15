@@ -671,19 +671,21 @@ def run_scenes_download_workflow(config_path: str | Path) -> dict[str, Any]:
                     if result.status in ("ok", "partial"):
                         n_scenes_ok += 1
 
-                        # Fallback: extract from downloaded COG if remote extraction failed
-                        if spatial_meta is None and result.cog_path and result.cog_path.exists():
+                        # Fallback: extract from first COG on disk if remote extraction failed
+                        if spatial_meta is None:
                             try:
                                 from hlsgrits.hls_io import extract_spatial_meta_from_cog_file
-                                spatial_meta = extract_spatial_meta_from_cog_file(result.cog_path)
-                                logger.info(
-                                    "Extracted spatial_meta from downloaded COG: %s",
-                                    result.cog_path.name
-                                )
+                                cog_dir = base_dir / tile_id / "cog"
+                                cog_files = sorted(cog_dir.glob("*.tif")) if cog_dir.exists() else []
+                                if cog_files:
+                                    spatial_meta = extract_spatial_meta_from_cog_file(cog_files[0])
+                                    logger.info(
+                                        "Extracted spatial_meta from downloaded COG: %s",
+                                        cog_files[0].name
+                                    )
                             except Exception as e:
                                 logger.warning(
-                                    "Failed to extract spatial_meta from COG %s: %s",
-                                    result.cog_path, e
+                                    "Failed to extract spatial_meta from COG: %s", e
                                 )
                     else:
                         n_scenes_fail += 1
