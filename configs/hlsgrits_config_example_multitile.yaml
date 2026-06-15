@@ -1,0 +1,65 @@
+# HLS-GRiTS-core configuration (Multiple MGRS tiles example)
+# -------------------------------------------------------------
+# Batch processing multiple MGRS tiles in parallel
+
+roi:
+  # Multiple MGRS tiles for batch processing
+  # Example 1: Beijing area (multiple tiles)
+  manual_mgrs_tiles: ["50SKE", "50TKM", "50TLM"]
+  
+  # Example 2: Florida Keys region
+  # manual_mgrs_tiles: ["17RNJ", "17RNK", "17RMJ"]
+  
+  # Example 3: Amazon rainforest transect
+  # manual_mgrs_tiles: ["21MVR", "21MWR", "21MXR", "21MYR"]
+  
+  # Maximum cloud cover for HLS scene search (0-100%)
+  search_cloud_cover_max: 80
+
+time:
+  # Process summer months for recent years
+  years: [2024, 2025]
+  months: [6, 7, 8]  # June, July, August
+
+output:
+  base_dir: "G:/raokeyi/hls_dataset/multitile_output"
+  formats:
+    cog: false
+    zarr: true        # Monthly composite Zarr
+    preview: false
+  cog_block_size: 512
+  zarr_chunks:
+    time: 1
+    y: 1024
+    x: 1024
+  disk_warn_gb: 100.0  # Higher threshold for multi-tile processing
+
+processing:
+  composite_method: "median"  # median | mean | max_ndvi
+  indices: ["NDVI", "EVI", "NDWI", "NDBI", "NBR"]
+  scale_reflectance: true
+  min_valid_pixels: 1
+
+memory:
+  max_memory_gb: 16
+  batch_strategy: "auto"
+
+parallel:
+  enabled: true
+  max_workers: 4  # Process up to 4 tiles in parallel
+
+fmask:
+  clear_strict: true
+  clear_water: true
+  snow: false
+  cloud_shadow: false
+  adjacent_cloud: false
+
+scenes:
+  # Scene download and processing (optional)
+  enabled: false
+  output_format: "cog"  # cog | zarr | both
+
+  # Scene-level Zarr (default: enabled for incremental updates)
+  zarr_scenes:
+    enabled: true

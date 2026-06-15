@@ -96,7 +96,7 @@ build_s1_aligned_grid(tile_id, target_res=30.0, align_pixels=True)
 **Command**: 
 ```bash
 cd D:/Project/claude-demo/HLS-GRiTS-core
-python -m hlsgrits scenes download --config configs/hlsgrits_config_example_tiles.yaml
+python -m hlsgrits process_scenes --config configs/hlsgrits_config_example_tiles.yaml
 ```
 **Expected**: Logs show "Using S1-aligned grid for 46SEG: WxH pixels"
 

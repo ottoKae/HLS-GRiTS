@@ -339,3 +339,78 @@ def _enumerate_all_mgrs_tiles() -> list[str]:
                     tiles.append(f"{zone:02d}{band}{col}{row}")
 
     return tiles
+
+
+# ---------------------------------------------------------------------------
+# HLS Native Grid (3660×3660) - No S1 Alignment
+# ---------------------------------------------------------------------------
+
+def build_hls_native_grid(
+    mgrs_tile_id: str,
+    target_res: float = 30.0,
+) -> tuple:
+    """
+    Build HLS native grid (fixed 3660×3660) for any MGRS tile.
+    
+    This function returns grid parameters for HLS data in its native
+    resolution without any S1 grid alignment. All HLS tiles are
+    standardized to 3660×3660 pixels at 30m resolution.
+    
+    Args:
+        mgrs_tile_id: MGRS tile identifier (e.g., '46SEG')
+        target_res: Target resolution in meters (default: 30.0)
+    
+    Returns:
+        tuple: (transform, width, height, x_coords, y_coords, target_crs)
+            - transform: rasterio.Affine (6-parameter affine transform)
+            - width: int (always 3660)
+            - height: int (always 3660)
+            - x_coords: np.ndarray (pixel center X coordinates in UTM)
+            - y_coords: np.ndarray (pixel center Y coordinates in UTM)
+            - target_crs: str (e.g., 'EPSG:32646')
+    
+    Note:
+        HLS products from NASA LP DAAC are delivered as 3660×3660 pixels
+        covering 109,800m × 109,800m. This is a fixed standard across all
+        MGRS tiles. The transform origin is computed from the tile's
+        southwest corner in UTM coordinates.
+    
+    Example:
+        >>> transform, w, h, xs, ys, crs = build_hls_native_grid("46SEG")
+        >>> print(f"Grid: {w}×{h}, CRS: {crs}")
+        Grid: 3660×3660, CRS: EPSG:32646
+    """
+    import numpy as np
+    from rasterio.transform import Affine
+    
+    # HLS standard dimensions
+    HLS_WIDTH = 3660
+    HLS_HEIGHT = 3660
+    
+    # Get tile's UTM CRS
+    utm_epsg = tile_utm_epsg(mgrs_tile_id)
+    target_crs = f"EPSG:{utm_epsg}"
+    
+    # Get tile's affine transform (from HLS native grid LUT)
+    # This gives us the proper UL corner coordinates
+    transform = tile_affine_transform(mgrs_tile_id)
+    
+    # Extract origin coordinates
+    ul_x = transform.c  # Upper-left X (easting)
+    ul_y = transform.f  # Upper-left Y (northing)
+    
+    # Build affine transform for HLS native grid
+    # Format: Affine(res_x, 0, ul_x, 0, -res_y, ul_y)
+    hls_transform = Affine(
+        target_res, 0.0, ul_x,
+        0.0, -target_res, ul_y
+    )
+    
+    # Generate pixel center coordinates
+    # X: easting values (left to right)
+    x_coords = (ul_x + (np.arange(HLS_WIDTH) + 0.5) * target_res).astype("float64")
+    
+    # Y: northing values (top to bottom, decreasing)
+    y_coords = (ul_y - (np.arange(HLS_HEIGHT) + 0.5) * target_res).astype("float64")
+    
+    return hls_transform, HLS_WIDTH, HLS_HEIGHT, x_coords, y_coords, target_crs

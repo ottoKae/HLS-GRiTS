@@ -2,11 +2,27 @@
 # -------------------------------------------------------------
 # Faster startup: specify MGRS tiles explicitly, no WKT intersection needed.
 
+# HLS-GRiTS-core configuration example
+# -------------------------------------------------------------
+# Supports two ROI modes (choose one):
+# 1. manual_mgrs_tiles: Explicit MGRS tile list (faster, no geometry processing)
+# 2. wkt: WKT polygon (auto-detects intersecting MGRS tiles)
+
 roi:
-  # Explicit MGRS tile IDs (faster than auto-detection from WKT)
-  # manual_mgrs_tiles: ["50SKE"]
-  manual_mgrs_tiles: ["17MPU"]
-  # manual_mgrs_tiles: ["46SEG"]
+  # ===== OPTION 1: Manual MGRS tiles (recommended for known tiles) =====
+  # Single tile:
+  manual_mgrs_tiles: ["46SEG"]
+
+  # Multiple tiles (batch processing):
+  # manual_mgrs_tiles: ["46SEG", "46SFG", "46SGG"]
+  # manual_mgrs_tiles: ["17MPU", "17MQU", "17MPV"]
+
+  # ===== OPTION 2: WKT polygon (auto-detect tiles) =====
+  # Uncomment to use WKT instead of manual tiles:
+  # wkt: "POLYGON((116.0 39.5, 117.0 39.5, 117.0 40.5, 116.0 40.5, 116.0 39.5))"
+  # wkt: "POLYGON((-80.5 25.5, -79.5 25.5, -79.5 26.5, -80.5 26.5, -80.5 25.5))"
+
+  # Maximum cloud cover for HLS scene search (0-100%)
   search_cloud_cover_max: 80
 
 time:
@@ -16,7 +32,7 @@ time:
   months: [6]
 
 output:
-  base_dir: "G:/raokeyi/hls_dataset/test444"
+  base_dir: "G:/raokeyi/hls_dataset/test0615_noproject777"
   formats:
     cog: false
     zarr: true        # Controls MONTHLY composite Zarr (process workflow only)
@@ -27,6 +43,32 @@ output:
     y: 1024
     x: 1024
   disk_warn_gb: 50.0
+
+  # STAC metadata generation (Part 4 implementation)
+  stac:
+    enabled: true                    # Generate STAC Items and collection.json
+    write_items: true               # Write individual STAC Item JSON files
+    generate_collection: true       # Generate collection.json
+    extensions:
+      - datacube                    # datacube v2.3.0
+      - eo                          # eo v1.1.0
+      - processing                  # processing v1.2.0
+
+  # Preview image generation (Part 4 implementation)
+  preview:
+    enabled: true                   # Generate RGB preview PNGs
+    format: "png"                   # Image format
+    size: [512, 512]               # Preview dimensions [height, width]
+    bands_rgb: ["B04", "B03", "B02"]  # Red, Green, Blue bands
+    stretch: true                   # Apply histogram stretching
+    lower_percentile: 2.0           # Lower percentile for contrast stretch
+    upper_percentile: 98.0          # Upper percentile for contrast stretch
+
+  # Catalog consolidation (Part 4 implementation)
+  catalog:
+    consolidate: true              # Merge tile catalogs to global catalog.parquet
+    compute_file_sizes: true       # Calculate actual file sizes on disk
+    validate_links: true           # Verify all STAC links resolve
 
 processing:
   products: [HLSL30, HLSS30]
