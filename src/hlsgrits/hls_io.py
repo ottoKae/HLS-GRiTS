@@ -258,51 +258,54 @@ def extract_spatial_meta_from_granule(
     """
     Extract spatial metadata directly from HLS granule.
 
-    This function extracts coordinate information from the original HLS data
-    source (remote S3/HTTPS file), enabling Zarr creation without requiring
-    COG files to exist first.
-
-    The extracted SpatialMeta should be used as the single source of truth
-    for all output formats (COG, Zarr, STAC) to ensure coordinate consistency.
+    Uses authenticated HTTPS session to read file header only (~64KB),
+    enabling Zarr creation without requiring COG files to exist first.
 
     Args:
         granule: HLS granule object containing asset URLs
         tile_id: MGRS tile ID (e.g., '46SEG')
         prefer_remote: If True, attempt to read from remote HLS file first.
-                       If False or remote read fails, will raise error.
 
     Returns:
         SpatialMeta with transform, CRS, width, height extracted from HLS data.
 
     Raises:
         ValueError: If coordinate extraction fails from all available sources.
-
-    Example:
-        >>> from hlsgrits.hls_search import search_hls_granules
-        >>> granules = search_hls_granules(...)
-        >>> spatial_meta = extract_spatial_meta_from_granule(granules[0], '46SEG')
-        >>> # Use spatial_meta for both COG and Zarr generation
     """
-    from rasterio.errors import RasterioIOError
+    import io
 
     logger.debug(
         "Extracting spatial metadata from granule %s (tile %s)",
         granule.granule_id, tile_id
     )
 
-    # Method 1: Read from remote HLS file (preferred)
     if prefer_remote:
         try:
-            # Get URL for any available band (B02 is always present)
             band_url = granule.get_band_url('B02')
             if band_url is None:
-                band_url = granule.get_band_url('B03')  # Fallback to B03
+                band_url = granule.get_band_url('B03')
 
             if band_url:
-                logger.debug("Reading spatial metadata from remote HLS file: %s", band_url[:100] + "...")
+                logger.debug("Downloading HLS file header for spatial metadata: %s",
+                            band_url.split("/")[-1])
 
-                # rasterio can read remote files directly (only reads header, ~10KB)
-                with rasterio.open(band_url) as src:
+                # Use authenticated session (same auth as scene_downloader)
+                # Download only first 64KB (GeoTIFF header with geospatial info)
+                session = _get_https_session()
+                response = session.get(
+                    band_url,
+                    headers={'Range': 'bytes=0-65535'},
+                    timeout=60
+                )
+
+                # Accept both partial content (206) and full response (200)
+                if response.status_code in (200, 206):
+                    raw_bytes = response.content
+                else:
+                    response.raise_for_status()
+                    raw_bytes = response.content
+
+                with rasterio.open(io.BytesIO(raw_bytes)) as src:
                     spatial_meta = SpatialMeta(
                         crs_epsg=src.crs.to_epsg(),
                         transform=src.transform,
@@ -311,25 +314,21 @@ def extract_spatial_meta_from_granule(
                     )
 
                 logger.info(
-                    "Extracted spatial_meta from remote HLS: %dx%d, CRS=EPSG:%d, "
+                    "Extracted spatial_meta from HLS granule: %dx%d, CRS=EPSG:%d, "
                     "origin=(%.2f, %.2f)",
                     spatial_meta.width, spatial_meta.height, spatial_meta.crs_epsg,
                     spatial_meta.transform.c, spatial_meta.transform.f
                 )
                 return spatial_meta
 
-        except (RasterioIOError, Exception) as e:
+        except Exception as e:
             logger.warning(
-                "Failed to read spatial metadata from remote HLS file: %s. "
-                "Will raise error as no fallback available.",
-                e
+                "Failed to extract spatial_meta from remote HLS: %s", e
             )
 
-    # If we reach here, extraction failed
     raise ValueError(
         f"Could not extract spatial metadata for tile {tile_id}. "
-        f"Remote HLS file read failed. "
-        f"Granule: {granule.granule_id}"
+        f"Remote HLS file read failed. Granule: {granule.granule_id}"
     )
 
 
