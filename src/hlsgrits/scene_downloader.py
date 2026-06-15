@@ -290,6 +290,50 @@ class SceneDownloader:
                 error="No bands could be written",
             )
 
+        # Write to scenes Zarr store (same geo_info and band_data as COG)
+        zarr_scenes_config = self.config.get("scenes", {}).get("zarr_scenes", {})
+        zarr_enabled = zarr_scenes_config.get("enabled", True)
+
+        if zarr_enabled and geo_info is not None:
+            try:
+                from hlsgrits.scene_zarr import open_or_create_scenes_zarr, append_scene_to_zarr
+
+                zarr_path = self.base_dir / granule.tile_id / "zarr" / "HLS_scenes.zarr"
+
+                # Build spatial_meta from the same geo_info used for COG
+                spatial_meta = SpatialMeta(
+                    crs_epsg=geo_info['crs'].to_epsg() if hasattr(geo_info['crs'], 'to_epsg') else int(str(geo_info['crs']).split(':')[-1]),
+                    transform=geo_info['transform'],
+                    width=geo_info['width'],
+                    height=geo_info['height'],
+                )
+
+                zarr_store = open_or_create_scenes_zarr(
+                    zarr_path,
+                    granule.tile_id,
+                    self.config,
+                    spatial_meta=spatial_meta,
+                )
+
+                append_scene_to_zarr(
+                    zarr_store,
+                    granule,
+                    band_data,
+                    self.config,
+                    cloud_cover=granule.cloud_cover,
+                    valid_pixel_pct=valid_pixel_pct,
+                )
+
+                logger.info(
+                    "Scene appended to Zarr: %s (using same geo_info as COG)",
+                    granule.granule_id,
+                )
+            except Exception as e:
+                logger.warning(
+                    "Failed to write scene to Zarr for %s: %s",
+                    granule.granule_id, e,
+                )
+
         # Build canonical catalog record
         try:
             from hlsgrits.mgrs_tile_data import tile_utm_epsg, tile_affine_transform

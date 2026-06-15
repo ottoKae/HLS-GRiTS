@@ -611,10 +611,6 @@ def run_scenes_download_workflow(config_path: str | Path) -> dict[str, Any]:
             n_granules_found = 0
             scene_details = []
 
-            # Extract spatial metadata from first successful granule
-            # This will be used for Zarr to ensure coordinate consistency with COG
-            spatial_meta = None
-
             # Iterate over time ranges
             for start_str, end_str in time_ranges:
                 logger.info(
@@ -641,52 +637,11 @@ def run_scenes_download_workflow(config_path: str | Path) -> dict[str, Any]:
                 if not granules:
                     continue
 
-                # Extract spatial metadata from first granule (before download)
-                # This will be used for Zarr to ensure coordinate consistency with COG
-                if spatial_meta is None:
-                    try:
-                        from hlsgrits.hls_io import extract_spatial_meta_from_granule
-                        spatial_meta = extract_spatial_meta_from_granule(
-                            granules[0],
-                            tile_id,
-                            prefer_remote=True
-                        )
-                        logger.info(
-                            "Extracted spatial_meta from first granule %s: %dx%d, CRS=EPSG:%d",
-                            granules[0].granule_id,
-                            spatial_meta.width,
-                            spatial_meta.height,
-                            spatial_meta.crs_epsg
-                        )
-                    except Exception as e:
-                        logger.warning(
-                            "Failed to extract spatial_meta from granule %s: %s. "
-                            "Will retry after COG download.",
-                            granules[0].granule_id, e
-                        )
-
-                # Download scenes
+                # Download scenes (COG + Zarr written synchronously by scene_downloader)
                 results_list = downloader.download_scenes(granules, skip_existing=True)
                 for result in results_list:
                     if result.status in ("ok", "partial"):
                         n_scenes_ok += 1
-
-                        # Fallback: extract from first COG on disk if remote extraction failed
-                        if spatial_meta is None:
-                            try:
-                                from hlsgrits.hls_io import extract_spatial_meta_from_cog_file
-                                cog_dir = base_dir / tile_id / "cog"
-                                cog_files = sorted(cog_dir.glob("*.tif")) if cog_dir.exists() else []
-                                if cog_files:
-                                    spatial_meta = extract_spatial_meta_from_cog_file(cog_files[0])
-                                    logger.info(
-                                        "Extracted spatial_meta from downloaded COG: %s",
-                                        cog_files[0].name
-                                    )
-                            except Exception as e:
-                                logger.warning(
-                                    "Failed to extract spatial_meta from COG: %s", e
-                                )
                     else:
                         n_scenes_fail += 1
                     scene_details.append({
@@ -696,62 +651,25 @@ def run_scenes_download_workflow(config_path: str | Path) -> dict[str, Any]:
                         "error": result.error,
                     })
 
-            # Log final spatial_meta status
-            if spatial_meta is None:
-                logger.warning(
-                    "Could not extract spatial_meta for tile %s. "
-                    "Zarr creation may fail if no COG files are available.",
-                    tile_id
-                )
-            else:
-                logger.info(
-                    "Using spatial_meta for tile %s: %dx%d, CRS=EPSG:%d, origin=(%.2f, %.2f)",
-                    tile_id, spatial_meta.width, spatial_meta.height, spatial_meta.crs_epsg,
-                    spatial_meta.transform.c, spatial_meta.transform.f
-                )
-
-            # Build scenes Zarr from downloaded COGs (default enabled for incremental updates)
+            # Verify scenes Zarr (now written synchronously by scene_downloader)
             zarr_scenes_config = scenes_cfg.get("zarr_scenes", {})
-            zarr_enabled = zarr_scenes_config.get("enabled", True)  # Default: True for incremental updates
+            zarr_enabled = zarr_scenes_config.get("enabled", True)
 
             if zarr_enabled:
-                from hlsgrits.scene_zarr import build_scenes_zarr_from_disk
-
-                logger.info("Building scenes Zarr store for tile %s...", tile_id)
-                try:
-                    # Pass spatial_meta to ensure Zarr uses same coordinates as COG
-                    build_scenes_zarr_from_disk(
-                        base_dir,
-                        tile_id,
-                        config,
-                        spatial_meta=spatial_meta
-                    )
-
-                    # Verify Zarr store was created successfully
-                    zarr_path = base_dir / tile_id / "zarr" / "HLS_scenes.zarr"
-                    if zarr_path.exists():
-                        try:
-                            import xarray as xr
-                            ds = xr.open_zarr(str(zarr_path))
-                            n_times = ds.dims.get("time", 0)
-                            n_bands = len(ds.data_vars)
-                            logger.info(
-                                "Zarr store created successfully: %d time steps, %d bands",
-                                n_times, n_bands
-                            )
-                            ds.close()
-                        except Exception as verify_err:
-                            logger.warning("Zarr verification failed: %s", verify_err)
-                    else:
-                        logger.warning("Zarr build completed but store not found at %s", zarr_path)
-
-                except Exception as e:
-                    logger.warning("Failed to build scenes Zarr: %s", e)
-            else:
-                logger.info(
-                    "Scene Zarr generation is DISABLED (zarr_scenes.enabled: false in config). "
-                    "To enable, set 'zarr_scenes.enabled: true' or remove the setting to use default."
-                )
+                zarr_path = base_dir / tile_id / "zarr" / "HLS_scenes.zarr"
+                if zarr_path.exists():
+                    try:
+                        import zarr as _zarr
+                        store = _zarr.open_group(str(zarr_path), mode="r")
+                        n_times = store["time"].shape[0]
+                        logger.info(
+                            "Scenes Zarr verified: %s (%d time steps)",
+                            zarr_path, n_times
+                        )
+                    except Exception as verify_err:
+                        logger.warning("Zarr verification failed: %s", verify_err)
+                else:
+                    logger.info("No Zarr store created (scenes may have been skipped)")
 
             logger.info(
                 "Tile %s complete: ok=%d fail=%d",
