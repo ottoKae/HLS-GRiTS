@@ -3,6 +3,7 @@ CLI entry point for HLS-GRiTS-core
 
 Provides a professional CLI with subcommands:
     hlsgrits process          --config <yaml>
+    hlsgrits process_scenes   --config <yaml>
     hlsgrits catalog rebuild  --output-dir <dir>
     hlsgrits catalog validate --output-dir <dir>
     hlsgrits catalog inspect  --output-dir <dir>
@@ -385,7 +386,7 @@ def cmd_mosaic(args) -> None:
 # Scene commands (NEW)
 # ---------------------------------------------------------------------------
 
-def cmd_scenes_download(args) -> None:
+def cmd_process_scenes(args) -> None:
     """Download individual HLS scenes for specified date range."""
     from hlsgrits.workflow import run_scenes_download_workflow
 
@@ -597,8 +598,11 @@ def main() -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""\
 Examples:
-  # Process all tiles defined in config
+  # Process all tiles (monthly composites) from config
   hlsgrits process --config configs/hlsgrits_config_example_tiles.yaml
+
+  # Download and process individual scenes from config
+  hlsgrits process_scenes --config configs/hlsgrits_config_example_tiles.yaml
 
   # Catalog management
   hlsgrits catalog rebuild  --output-dir ./output
@@ -628,6 +632,14 @@ Examples:
     )
     p_process.add_argument("--config", required=True, help="Path to YAML config file")
     p_process.set_defaults(func=cmd_process)
+
+    # ── process_scenes ───────────────────────────────────────────────────────
+    p_process_scenes = subparsers.add_parser(
+        "process_scenes",
+        help="Download and process individual HLS scenes from a YAML config"
+    )
+    p_process_scenes.add_argument("--config", required=True, help="Path to YAML config file")
+    p_process_scenes.set_defaults(func=cmd_process_scenes)
 
     # ── catalog ──────────────────────────────────────────────────────────────
     p_catalog = subparsers.add_parser("catalog", help="Catalog management")
@@ -700,13 +712,6 @@ Examples:
     # ── scenes ────────────────────────────────────────────────────────────────
     p_scenes = subparsers.add_parser("scenes", help="Single-scene download and management")
     scenes_sub = p_scenes.add_subparsers(dest="scenes_cmd", help="Scene operations")
-
-    p = scenes_sub.add_parser(
-        "download",
-        help="Download individual HLS scenes for specified date range"
-    )
-    p.add_argument("--config", required=True, help="Path to YAML config file")
-    p.set_defaults(func=cmd_scenes_download)
 
     p = scenes_sub.add_parser(
         "search",

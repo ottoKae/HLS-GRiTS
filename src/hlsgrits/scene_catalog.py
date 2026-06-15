@@ -45,31 +45,62 @@ def granule_scene_subdir(granule: HLSGranule) -> str:
     return granule.date.strftime("%Y%m%d") + "_T000000"
 
 
-def scene_cog_filename(tile_id: str, granule: HLSGranule, band: str) -> str:
+def scene_cog_filename(tile_id: str, granule: HLSGranule, band: str, valid_pixel_pct: float = None) -> str:
     """
     Return the COG filename for one band of one granule.
 
-    Format:  {TILE}_{L30|S30}_{YYYYMMDD}T{HHMMSS}_{BAND}.tif
-    Example: 50SKE_L30_20240604T153211_B04.tif
+    Format:  {TILE}_{L30|S30}_{YYYYMMDD}T{HHMMSS}_{BAND}_valid{pct}.tif (with valid)
+             {TILE}_{L30|S30}_{YYYYMMDD}T{HHMMSS}_{BAND}.tif (without valid)
+    Example: 50SKE_L30_20240604T153211_B04_valid876.tif
+             50SKE_L30_20240604T153211_B04.tif
+
+    Args:
+        tile_id: MGRS tile ID
+        granule: HLSGranule object
+        band: Band name
+        valid_pixel_pct: Valid pixel percentage (0-100), optional
     """
     product_short = "L30" if granule.product == "HLSL30" else "S30"
     subdir = granule_scene_subdir(granule)
     # subdir = "20240604_T153211" → date_time = "20240604T153211"
     date_time = subdir.replace("_T", "T").replace("_", "")
-    return f"{tile_id}_{product_short}_{date_time}_{band}.tif"
+
+    if valid_pixel_pct is not None:
+        # Convert to 3-digit integer: 97.7 → 977, 53.0 → 530, 16.5 → 165
+        valid_int = int(round(valid_pixel_pct * 10))
+        valid_str = f"_valid{valid_int:03d}"
+    else:
+        valid_str = ""
+
+    return f"{tile_id}_{product_short}_{date_time}_{band}{valid_str}.tif"
 
 
-def scene_multiband_filename(tile_id: str, granule: HLSGranule) -> str:
+def scene_multiband_filename(tile_id: str, granule: HLSGranule, valid_pixel_pct: float = None) -> str:
     """
     Return the multi-band COG filename for one granule (no band suffix).
 
-    Format:  {TILE}_{L30|S30}_{YYYYMMDD}T{HHMMSS}.tif
-    Example: 50SKE_L30_20240604T153211.tif
+    Format:  {TILE}_{L30|S30}_{YYYYMMDD}T{HHMMSS}_valid{pct}.tif (with valid)
+             {TILE}_{L30|S30}_{YYYYMMDD}T{HHMMSS}.tif (without valid)
+    Example: 50SKE_L30_20240604T153211_valid876.tif
+             50SKE_L30_20240604T153211.tif
+
+    Args:
+        tile_id: MGRS tile ID
+        granule: HLSGranule object
+        valid_pixel_pct: Valid pixel percentage (0-100), optional
     """
     product_short = "L30" if granule.product == "HLSL30" else "S30"
     subdir = granule_scene_subdir(granule)
     date_time = subdir.replace("_T", "T").replace("_", "")
-    return f"{tile_id}_{product_short}_{date_time}.tif"
+
+    if valid_pixel_pct is not None:
+        # Convert to 3-digit integer: 97.7 → 977, 53.0 → 530, 16.5 → 165
+        valid_int = int(round(valid_pixel_pct * 10))
+        valid_str = f"_valid{valid_int:03d}"
+    else:
+        valid_str = ""
+
+    return f"{tile_id}_{product_short}_{date_time}{valid_str}.tif"
 
 
 def scene_directory(base_dir: Path, granule: HLSGranule) -> Path:

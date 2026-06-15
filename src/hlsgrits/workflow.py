@@ -78,12 +78,11 @@ def _validate_scenes_config(config: dict) -> None:
 
     # Check if user expects Zarr but didn't enable scene Zarr
     global_zarr_enabled = output_cfg.get("formats", {}).get("zarr", False)
-    scene_zarr_enabled = scenes_cfg.get("zarr_scenes", {}).get("enabled", False)
+    scene_zarr_enabled = scenes_cfg.get("zarr_scenes", {}).get("enabled", True)  # Default: True
 
     if global_zarr_enabled and not scene_zarr_enabled:
-        logger.warning(
-            "NOTICE: output.formats.zarr=true controls monthly composites only. "
-            "To generate scene-level Zarr, add 'zarr_scenes.enabled: true' under 'scenes:'."
+        logger.info(
+            "Scene-level Zarr is disabled. Monthly composite Zarr will still be generated."
         )
 
     # Check output format consistency
@@ -652,9 +651,9 @@ def run_scenes_download_workflow(config_path: str | Path) -> dict[str, Any]:
                         "error": result.error,
                     })
 
-            # Build scenes Zarr from downloaded COGs (optional)
+            # Build scenes Zarr from downloaded COGs (default enabled for incremental updates)
             zarr_scenes_config = scenes_cfg.get("zarr_scenes", {})
-            zarr_enabled = zarr_scenes_config.get("enabled", False)
+            zarr_enabled = zarr_scenes_config.get("enabled", True)  # Default: True for incremental updates
 
             if zarr_enabled:
                 from hlsgrits.scene_zarr import build_scenes_zarr_from_disk
@@ -685,8 +684,8 @@ def run_scenes_download_workflow(config_path: str | Path) -> dict[str, Any]:
                     logger.warning("Failed to build scenes Zarr: %s", e)
             else:
                 logger.info(
-                    "Scene Zarr generation is DISABLED. To enable, add 'zarr_scenes.enabled: true' "
-                    "under the 'scenes:' section in your config file."
+                    "Scene Zarr generation is DISABLED (zarr_scenes.enabled: false in config). "
+                    "To enable, set 'zarr_scenes.enabled: true' or remove the setting to use default."
                 )
 
             logger.info(

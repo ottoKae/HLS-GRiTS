@@ -190,18 +190,36 @@ class SceneDownloader:
 
         bands_downloaded = []
         valid_pixel_pct = np.nan
+        geo_info = None  # Store geospatial metadata from source HLS file
 
         # Download bands sequentially or concurrently
         band_data = {}
         for band in bands_requested:
             try:
-                data = stream_granule_band(granule, band)
-                if data is None:
-                    logger.warning(
-                        "Failed to download band %s from %s",
-                        band, granule.granule_id,
+                # Get geo_info from the first band downloaded
+                if geo_info is None:
+                    result = stream_granule_band(granule, band, return_geo_info=True)
+                    if result is None:
+                        logger.warning(
+                            "Failed to download band %s from %s",
+                            band, granule.granule_id,
+                        )
+                        continue
+                    data, geo_info = result
+                    logger.info(
+                        "Extracted geo info from %s: origin=(%.2f, %.2f), size=%dx%d",
+                        band, geo_info['transform'].c, geo_info['transform'].f,
+                        geo_info['width'], geo_info['height']
                     )
-                    continue
+                else:
+                    data = stream_granule_band(granule, band, return_geo_info=False)
+                    if data is None:
+                        logger.warning(
+                            "Failed to download band %s from %s",
+                            band, granule.granule_id,
+                        )
+                        continue
+
                 band_data[band] = data
             except Exception as e:
                 logger.warning(
@@ -243,7 +261,7 @@ class SceneDownloader:
         if self.band_packing == "multiband":
             try:
                 bands_downloaded = self._write_scene_multiband_cog(
-                    cog_dir, granule, band_data
+                    cog_dir, granule, band_data, geo_info, valid_pixel_pct
                 )
             except Exception as e:
                 logger.warning(
@@ -255,7 +273,7 @@ class SceneDownloader:
             # Legacy: separate file per band
             for band, data in band_data.items():
                 try:
-                    self._write_scene_band_cog(cog_dir, granule, band, data)
+                    self._write_scene_band_cog(cog_dir, granule, band, data, geo_info, valid_pixel_pct)
                     bands_downloaded.append(band)
                 except Exception as e:
                     logger.warning(
@@ -283,7 +301,7 @@ class SceneDownloader:
             # Compute file size in MB
             total_bytes = 0.0
             for band in bands_downloaded:
-                fname = scene_cog_filename(granule.tile_id, granule, band)
+                fname = scene_cog_filename(granule.tile_id, granule, band, valid_pixel_pct)
                 fpath = cog_dir / fname
                 if fpath.exists():
                     total_bytes += fpath.stat().st_size
@@ -307,7 +325,7 @@ class SceneDownloader:
                 "cloud_cover": float(granule.cloud_cover),
                 "valid_pixel_pct": float(valid_pixel_pct),
                 "zarr_path": f"zarr/HLS_scenes.zarr",
-                "cog_path": f"cog/{scene_cog_filename(granule.tile_id, granule, bands_downloaded[0]) if bands_downloaded else ''}",
+                "cog_path": f"cog/{scene_cog_filename(granule.tile_id, granule, bands_downloaded[0], valid_pixel_pct) if bands_downloaded else ''}",
                 "bands": bands_downloaded,
                 "processing_level": "L2",
                 "status": status,
@@ -342,6 +360,8 @@ class SceneDownloader:
         granule: HLSGranule,
         band: str,
         data: np.ndarray,
+        geo_info: dict = None,
+        valid_pixel_pct: float = None,
     ) -> None:
         """
         Write a single band to a COG file in flat cog/ directory.
@@ -351,24 +371,44 @@ class SceneDownloader:
             granule: The granule being written.
             band: Band name.
             data: 2-D numpy array (3660 x 3660).
+            geo_info: Geospatial metadata from source HLS file. If None, falls back to LUT.
+            valid_pixel_pct: Valid pixel percentage (0-100), optional. Added to filename if provided.
         """
-        from hlsgrits.mgrs_tile_data import tile_utm_epsg, tile_affine_transform
         import rasterio
         from rasterio.crs import CRS
 
-        fname = scene_cog_filename(granule.tile_id, granule, band)
+        fname = scene_cog_filename(granule.tile_id, granule, band, valid_pixel_pct)
         out_path = cog_dir / fname
 
-        crs_epsg = tile_utm_epsg(granule.tile_id)
-        transform = tile_affine_transform(granule.tile_id)
+        # Use geo_info from source HLS file if available (preferred)
+        if geo_info is not None:
+            transform = geo_info['transform']
+            crs = geo_info['crs']
+            width = geo_info['width']
+            height = geo_info['height']
+            logger.debug(
+                "Using transform from source HLS file: origin=(%.2f, %.2f)",
+                transform.c, transform.f
+            )
+        else:
+            # Fallback to LUT (may have 1km offset warning)
+            from hlsgrits.mgrs_tile_data import tile_utm_epsg, tile_affine_transform
+            crs_epsg = tile_utm_epsg(granule.tile_id)
+            transform = tile_affine_transform(granule.tile_id)
+            crs = CRS.from_epsg(crs_epsg)
+            width = 3660
+            height = 3660
+            logger.warning(
+                "No geo_info provided, using LUT (may have ~1km coordinate offset)"
+            )
 
         profile = {
             "driver": "GTiff",
-            "width": 3660,
-            "height": 3660,
+            "width": width,
+            "height": height,
             "count": 1,
             "dtype": data.dtype,
-            "crs": CRS.from_epsg(crs_epsg),
+            "crs": crs,
             "transform": transform,
             "nodata": np.nan if data.dtype == np.float32 else None,
         }
@@ -383,6 +423,8 @@ class SceneDownloader:
         cog_dir: Path,
         granule: HLSGranule,
         band_data: dict[str, np.ndarray],
+        geo_info: dict = None,
+        valid_pixel_pct: float = None,
     ) -> list[str]:
         """
         Write all bands to a single multi-band COG file in flat cog/ directory.
@@ -394,11 +436,12 @@ class SceneDownloader:
             cog_dir: Output cog directory (flat structure, no per-scene subdirs).
             granule: The granule being written.
             band_data: Mapping of band_name -> 2-D numpy array.
+            geo_info: Geospatial metadata from source HLS file. If None, falls back to LUT.
+            valid_pixel_pct: Valid pixel percentage (0-100), optional. Added to filename if provided.
 
         Returns:
             List of band names written (in order).
         """
-        from hlsgrits.mgrs_tile_data import tile_utm_epsg, tile_affine_transform
         import rasterio
         from rasterio.crs import CRS
 
@@ -410,22 +453,41 @@ class SceneDownloader:
         if not band_order:
             return []
 
-        fname = scene_multiband_filename(granule.tile_id, granule)
+        fname = scene_multiband_filename(granule.tile_id, granule, valid_pixel_pct)
         out_path = cog_dir / fname
 
-        crs_epsg = tile_utm_epsg(granule.tile_id)
-        transform = tile_affine_transform(granule.tile_id)
+        # Use geo_info from source HLS file if available (preferred)
+        if geo_info is not None:
+            transform = geo_info['transform']
+            crs = geo_info['crs']
+            width = geo_info['width']
+            height = geo_info['height']
+            logger.debug(
+                "Using transform from source HLS file for multiband COG: origin=(%.2f, %.2f)",
+                transform.c, transform.f
+            )
+        else:
+            # Fallback to LUT (may have 1km offset warning)
+            from hlsgrits.mgrs_tile_data import tile_utm_epsg, tile_affine_transform
+            crs_epsg = tile_utm_epsg(granule.tile_id)
+            transform = tile_affine_transform(granule.tile_id)
+            crs = CRS.from_epsg(crs_epsg)
+            width = 3660
+            height = 3660
+            logger.warning(
+                "No geo_info provided, using LUT (may have ~1km coordinate offset)"
+            )
 
         first_band = band_data[band_order[0]]
         n_bands = len(band_order)
 
         profile = {
             "driver": "GTiff",
-            "width": first_band.shape[1] if first_band.ndim > 1 else 3660,
-            "height": first_band.shape[0],
+            "width": width,
+            "height": height,
             "count": n_bands,
             "dtype": "float32",
-            "crs": CRS.from_epsg(crs_epsg),
+            "crs": crs,
             "transform": transform,
             "nodata": np.nan,
             "compress": "deflate",
