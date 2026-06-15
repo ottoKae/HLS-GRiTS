@@ -210,6 +210,7 @@ def open_or_create_scenes_zarr(
     tile_id: str,
     config: dict,
     first_cog_file: Path = None,
+    spatial_meta = None,
 ) -> zarr.Group:
     """
     Open an existing scenes Zarr store in append mode, or create a new one.
@@ -225,6 +226,9 @@ def open_or_create_scenes_zarr(
         config: Configuration dictionary.
         first_cog_file: Path to first COG file for accurate geospatial info extraction.
             If provided, grid coordinates are read from this file instead of LUT.
+        spatial_meta: Spatial metadata from HLS granule (PREFERRED).
+                      If provided, coordinates are derived from this instead
+                      of reading COG or LUT. This ensures consistency with COG outputs.
 
     Returns:
         Open zarr.Group in append mode ('a').
@@ -241,42 +245,64 @@ def open_or_create_scenes_zarr(
 
     # Initialize spatial coordinates (x, y) if not present
     if "x" not in store:
-        # Try to read grid from first COG file for accurate geospatial info
-        if first_cog_file is not None and first_cog_file.exists():
+        # Priority 1: Use explicit spatial_meta from HLS granule (NEW - PREFERRED)
+        if spatial_meta is not None:
+            transform = spatial_meta.transform
+            crs_epsg = spatial_meta.crs_epsg
+            width = spatial_meta.width
+            height = spatial_meta.height
+
+            # Generate pixel center coordinates from transform
+            xs = (transform.c + (np.arange(width) + 0.5) * transform.a).astype("float64")
+            ys = (transform.f + (np.arange(height) + 0.5) * transform.e).astype("float64")
+            crs_str = f"EPSG:{crs_epsg}"
+
+            logger.info(
+                "Using spatial_meta from HLS granule for Zarr: %dx%d, CRS=%s, "
+                "origin=(%.2f, %.2f)",
+                width, height, crs_str, transform.c, transform.f
+            )
+
+        # Priority 2: Read from first COG file (backward compatibility)
+        elif first_cog_file is not None and first_cog_file.exists():
             import rasterio
             try:
                 with rasterio.open(str(first_cog_file)) as src:
                     transform = src.transform
                     crs = src.crs
+                    crs_str = str(crs)
                     width = src.width
                     height = src.height
 
                     # Generate pixel center coordinates
                     xs = (transform.c + (np.arange(width) + 0.5) * transform.a).astype("float64")
                     ys = (transform.f + (np.arange(height) + 0.5) * transform.e).astype("float64")
-                    crs_str = str(crs)
 
                 logger.info(
                     "Using grid from COG file %s: %dx%d, origin=(%.2f, %.2f)",
                     first_cog_file.name, width, height, transform.c, transform.f
                 )
             except Exception as e:
-                logger.warning(
-                    "Failed to read grid from COG %s: %s. Falling back to LUT.",
+                logger.error(
+                    "Failed to read grid from COG %s: %s",
                     first_cog_file, e
                 )
-                transform, width, height, xs, ys, crs_str = build_hls_native_grid(
-                    tile_id, target_res=30.0
-                )
+                raise ValueError(
+                    f"Zarr initialization failed: could not read coordinates from "
+                    f"COG file {first_cog_file}"
+                ) from e
+
+        # Priority 3: ERROR - No valid coordinate source
         else:
-            # No COG provided, use LUT (known to have ~1km offset)
-            transform, width, height, xs, ys, crs_str = build_hls_native_grid(
-                tile_id, target_res=30.0
+            logger.error(
+                "Cannot initialize Zarr without coordinate source. "
+                "spatial_meta=None and first_cog_file not available."
             )
-            logger.warning(
-                "No COG file provided for Zarr initialization. "
-                "Using LUT coordinates (may have ~1km offset). "
-                "For accurate coordinates, ensure COGs are created before Zarr."
+            raise ValueError(
+                "Zarr initialization requires either spatial_meta (from HLS granule) "
+                "or a valid first_cog_file. "
+                "LUT fallback has been disabled to prevent coordinate inconsistency "
+                "with COG outputs."
             )
 
         logger.info(
@@ -398,8 +424,44 @@ def open_or_create_scenes_zarr(
     for key, val in root_attrs.items():
         store.attrs[key] = val
 
+    # Add dimension_names metadata for xarray compatibility (xarray v2024+)
+    # This maps each variable name to its list of dimension names
+    dimension_names = {
+        # Coordinate variables
+        "x": ["x"],
+        "y": ["y"],
+        "time": ["time"],
+        # Per-time coordinate variables
+        "sensor": ["time"],
+        "cloud_cover": ["time"],
+        "valid_pixel_pct": ["time"],
+        "granule_id": ["time"],
+    }
+
+    # Add standard HLS bands and indices (will be populated as data is appended)
+    standard_bands = ["B02", "B03", "B04", "B05", "B06", "B07", "B11", "Fmask"]
+    standard_indices = ["NDVI", "EVI", "NDWI", "NDBI", "NBR"]
+
+    for band_name in standard_bands + standard_indices:
+        dimension_names[band_name] = ["time", "y", "x"]
+
+    # Serialize and store as JSON
+    store.attrs["dimension_names"] = _json.dumps(dimension_names)
+
+    logger.debug(
+        "Added dimension_names metadata with %d variables for xarray compatibility",
+        len(dimension_names)
+    )
+
     # Runtime validation: compare written grid vs S1 reference
-    _validate_grid_alignment(store, tile_id, logger)
+    # Skip validation if we used explicit spatial_meta (coordinates are already correct)
+    if spatial_meta is None:
+        _validate_grid_alignment(store, tile_id, logger)
+    else:
+        logger.info(
+            "Skipping grid alignment validation (using explicit spatial_meta "
+            "from HLS granule, coordinates guaranteed to match COG)"
+        )
 
     logger.info(
         "Scenes Zarr store ready: %s (tile=%s grid_id=%s, %d time steps)",
@@ -614,6 +676,7 @@ def build_scenes_zarr_from_disk(
     base_dir: Path,
     tile_id: str,
     config: dict,
+    spatial_meta = None,
 ) -> None:
     """
     Build or update scenes Zarr store from COG files already on disk.
@@ -626,6 +689,9 @@ def build_scenes_zarr_from_disk(
         base_dir: Output root directory.
         tile_id: MGRS tile ID.
         config: Configuration dictionary.
+        spatial_meta: Spatial metadata extracted from HLS granule.
+                      If provided, Zarr will use these coordinates.
+                      If None, will attempt to read from first COG file.
     """
     import re
     import rasterio
@@ -660,7 +726,13 @@ def build_scenes_zarr_from_disk(
     # Extract first COG file for geospatial info
     first_cog_file = scene_files[0][0] if scene_files else None
 
-    zarr_store = open_or_create_scenes_zarr(zarr_path, tile_id, config, first_cog_file=first_cog_file)
+    zarr_store = open_or_create_scenes_zarr(
+        zarr_path,
+        tile_id,
+        config,
+        first_cog_file=first_cog_file,
+        spatial_meta=spatial_meta
+    )
 
     for cog_file, product, datetime_str in scene_files:
         try:

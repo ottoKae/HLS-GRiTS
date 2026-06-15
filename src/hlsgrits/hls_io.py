@@ -246,6 +246,125 @@ class SpatialMeta:
         return [t.a, t.b, t.c, t.d, t.e, t.f]
 
 
+# ---------------------------------------------------------------------------
+# Spatial metadata extraction functions
+# ---------------------------------------------------------------------------
+
+def extract_spatial_meta_from_granule(
+    granule,
+    tile_id: str,
+    prefer_remote: bool = True,
+) -> SpatialMeta:
+    """
+    Extract spatial metadata directly from HLS granule.
+
+    This function extracts coordinate information from the original HLS data
+    source (remote S3/HTTPS file), enabling Zarr creation without requiring
+    COG files to exist first.
+
+    The extracted SpatialMeta should be used as the single source of truth
+    for all output formats (COG, Zarr, STAC) to ensure coordinate consistency.
+
+    Args:
+        granule: HLS granule object containing asset URLs
+        tile_id: MGRS tile ID (e.g., '46SEG')
+        prefer_remote: If True, attempt to read from remote HLS file first.
+                       If False or remote read fails, will raise error.
+
+    Returns:
+        SpatialMeta with transform, CRS, width, height extracted from HLS data.
+
+    Raises:
+        ValueError: If coordinate extraction fails from all available sources.
+
+    Example:
+        >>> from hlsgrits.hls_search import search_hls_granules
+        >>> granules = search_hls_granules(...)
+        >>> spatial_meta = extract_spatial_meta_from_granule(granules[0], '46SEG')
+        >>> # Use spatial_meta for both COG and Zarr generation
+    """
+    from rasterio.errors import RasterioIOError
+
+    logger.debug(
+        "Extracting spatial metadata from granule %s (tile %s)",
+        granule.granule_id, tile_id
+    )
+
+    # Method 1: Read from remote HLS file (preferred)
+    if prefer_remote:
+        try:
+            # Get URL for any available band (B02 is always present)
+            band_url = granule.get_band_url('B02')
+            if band_url is None:
+                band_url = granule.get_band_url('B03')  # Fallback to B03
+
+            if band_url:
+                logger.debug("Reading spatial metadata from remote HLS file: %s", band_url[:100] + "...")
+
+                # rasterio can read remote files directly (only reads header, ~10KB)
+                with rasterio.open(band_url) as src:
+                    spatial_meta = SpatialMeta(
+                        crs_epsg=src.crs.to_epsg(),
+                        transform=src.transform,
+                        width=src.width,
+                        height=src.height,
+                    )
+
+                logger.info(
+                    "Extracted spatial_meta from remote HLS: %dx%d, CRS=EPSG:%d, "
+                    "origin=(%.2f, %.2f)",
+                    spatial_meta.width, spatial_meta.height, spatial_meta.crs_epsg,
+                    spatial_meta.transform.c, spatial_meta.transform.f
+                )
+                return spatial_meta
+
+        except (RasterioIOError, Exception) as e:
+            logger.warning(
+                "Failed to read spatial metadata from remote HLS file: %s. "
+                "Will raise error as no fallback available.",
+                e
+            )
+
+    # If we reach here, extraction failed
+    raise ValueError(
+        f"Could not extract spatial metadata for tile {tile_id}. "
+        f"Remote HLS file read failed. "
+        f"Granule: {granule.granule_id}"
+    )
+
+
+def extract_spatial_meta_from_cog_file(
+    cog_file: Path,
+) -> SpatialMeta:
+    """
+    Extract spatial metadata from a local COG file.
+
+    Helper function for backward compatibility and testing.
+
+    Args:
+        cog_file: Path to local COG file
+
+    Returns:
+        SpatialMeta extracted from the COG file
+
+    Raises:
+        ValueError: If COG file doesn't exist or can't be read
+    """
+    if not cog_file.exists():
+        raise ValueError(f"COG file not found: {cog_file}")
+
+    try:
+        with rasterio.open(str(cog_file)) as src:
+            return SpatialMeta(
+                crs_epsg=src.crs.to_epsg(),
+                transform=src.transform,
+                width=src.width,
+                height=src.height,
+            )
+    except Exception as e:
+        raise ValueError(f"Failed to read COG file {cog_file}: {e}") from e
+
+
 @dataclass
 class HLSMonthResult:
     """Result of processing a single tile × month."""
