@@ -209,8 +209,8 @@ def open_or_create_scenes_zarr(
     zarr_path: Path,
     tile_id: str,
     config: dict,
-    first_cog_file: Path = None,
     spatial_meta = None,
+    band_names: list[str] = None,
 ) -> zarr.Group:
     """
     Open an existing scenes Zarr store in append mode, or create a new one.
@@ -224,11 +224,12 @@ def open_or_create_scenes_zarr(
             (e.g., output/50SKE/zarr/HLS_scenes.zarr).
         tile_id: MGRS tile ID (e.g., '50SKE').
         config: Configuration dictionary.
-        first_cog_file: Path to first COG file for accurate geospatial info extraction.
-            If provided, grid coordinates are read from this file instead of LUT.
-        spatial_meta: Spatial metadata from HLS granule (PREFERRED).
-                      If provided, coordinates are derived from this instead
-                      of reading COG or LUT. This ensures consistency with COG outputs.
+        spatial_meta: Spatial metadata from HLS granule (REQUIRED).
+                      Coordinates are derived from this to ensure consistency with COG outputs.
+        band_names: List of band names that will be stored in this Zarr.
+                    If None, defaults to native HLS band names.
+                    For 8-band workflow, pass logical names like
+                    ["Coastal", "Blue", "Green", "Red", "NIR", "SWIR1", "SWIR2", "Cirrus", "Fmask"].
 
     Returns:
         Open zarr.Group in append mode ('a').
@@ -245,65 +246,28 @@ def open_or_create_scenes_zarr(
 
     # Initialize spatial coordinates (x, y) if not present
     if "x" not in store:
-        # Priority 1: Use explicit spatial_meta from HLS granule (NEW - PREFERRED)
-        if spatial_meta is not None:
-            transform = spatial_meta.transform
-            crs_epsg = spatial_meta.crs_epsg
-            width = spatial_meta.width
-            height = spatial_meta.height
-
-            # Generate pixel center coordinates from transform
-            xs = (transform.c + (np.arange(width) + 0.5) * transform.a).astype("float64")
-            ys = (transform.f + (np.arange(height) + 0.5) * transform.e).astype("float64")
-            crs_str = f"EPSG:{crs_epsg}"
-
-            logger.info(
-                "Using spatial_meta from HLS granule for Zarr: %dx%d, CRS=%s, "
-                "origin=(%.2f, %.2f)",
-                width, height, crs_str, transform.c, transform.f
-            )
-
-        # Priority 2: Read from first COG file (backward compatibility)
-        elif first_cog_file is not None and first_cog_file.exists():
-            import rasterio
-            try:
-                with rasterio.open(str(first_cog_file)) as src:
-                    transform = src.transform
-                    crs = src.crs
-                    crs_str = str(crs)
-                    width = src.width
-                    height = src.height
-
-                    # Generate pixel center coordinates
-                    xs = (transform.c + (np.arange(width) + 0.5) * transform.a).astype("float64")
-                    ys = (transform.f + (np.arange(height) + 0.5) * transform.e).astype("float64")
-
-                logger.info(
-                    "Using grid from COG file %s: %dx%d, origin=(%.2f, %.2f)",
-                    first_cog_file.name, width, height, transform.c, transform.f
-                )
-            except Exception as e:
-                logger.error(
-                    "Failed to read grid from COG %s: %s",
-                    first_cog_file, e
-                )
-                raise ValueError(
-                    f"Zarr initialization failed: could not read coordinates from "
-                    f"COG file {first_cog_file}"
-                ) from e
-
-        # Priority 3: ERROR - No valid coordinate source
-        else:
-            logger.error(
-                "Cannot initialize Zarr without coordinate source. "
-                "spatial_meta=None and first_cog_file not available."
-            )
+        # Use explicit spatial_meta from HLS granule (REQUIRED)
+        if spatial_meta is None:
             raise ValueError(
-                "Zarr initialization requires either spatial_meta (from HLS granule) "
-                "or a valid first_cog_file. "
-                "LUT fallback has been disabled to prevent coordinate inconsistency "
-                "with COG outputs."
+                "Zarr initialization requires spatial_meta from HLS granule. "
+                "spatial_meta must be provided to ensure coordinate consistency with COG outputs."
             )
+
+        transform = spatial_meta.transform
+        crs_epsg = spatial_meta.crs_epsg
+        width = spatial_meta.width
+        height = spatial_meta.height
+
+        # Generate pixel center coordinates from transform
+        xs = (transform.c + (np.arange(width) + 0.5) * transform.a).astype("float64")
+        ys = (transform.f + (np.arange(height) + 0.5) * transform.e).astype("float64")
+        crs_str = f"EPSG:{crs_epsg}"
+
+        logger.info(
+            "Using spatial_meta from HLS granule for Zarr: %dx%d, CRS=%s, "
+            "origin=(%.2f, %.2f)",
+            width, height, crs_str, transform.c, transform.f
+        )
 
         logger.info(
             "Using HLS native grid for %s: %dx%d pixels, CRS=%s",
@@ -317,6 +281,7 @@ def open_or_create_scenes_zarr(
             "x",
             data=xs.astype(np.float64),
             chunks=(width,),  # Fixed: 3660
+            dimension_names=["x"],
         )
         store["x"].attrs["_ARRAY_DIMENSIONS"] = ["x"]
         store["x"].attrs["units"] = "m"
@@ -326,6 +291,7 @@ def open_or_create_scenes_zarr(
             "y",
             data=ys.astype(np.float64),
             chunks=(height,),  # Fixed: 3660
+            dimension_names=["y"],
         )
         store["y"].attrs["_ARRAY_DIMENSIONS"] = ["y"]
         store["y"].attrs["units"] = "m"
@@ -414,7 +380,7 @@ def open_or_create_scenes_zarr(
         "resolution_x": 30.0,
         "resolution_y": 30.0,
         "hls_products": ["HLSL30", "HLSS30"],
-        "bands": _json.dumps(["B02", "B03", "B04", "B05", "B06", "B07", "Fmask", "NDVI", "EVI", "NDWI", "NDBI", "NBR"]),
+        "bands": _json.dumps(band_names if band_names else ["B02", "B03", "B04", "B05", "B06", "B07", "Fmask"]),
         "processing_level": "L2",
         "hlsgrits_version": __version__,
         "created": datetime.utcnow().isoformat(),
@@ -438,12 +404,8 @@ def open_or_create_scenes_zarr(
         "granule_id": ["time"],
     }
 
-    # Add standard HLS bands and indices (will be populated as data is appended)
-    standard_bands = ["B02", "B03", "B04", "B05", "B06", "B07", "B11", "Fmask"]
-    standard_indices = ["NDVI", "EVI", "NDWI", "NDBI", "NBR"]
-
-    for band_name in standard_bands + standard_indices:
-        dimension_names[band_name] = ["time", "y", "x"]
+    # Band dimension_names will be populated dynamically as bands are appended
+    # No need to pre-declare band variables here
 
     # Serialize and store as JSON
     store.attrs["dimension_names"] = _json.dumps(dimension_names)
@@ -453,15 +415,11 @@ def open_or_create_scenes_zarr(
         len(dimension_names)
     )
 
-    # Runtime validation: compare written grid vs S1 reference
-    # Skip validation if we used explicit spatial_meta (coordinates are already correct)
-    if spatial_meta is None:
-        _validate_grid_alignment(store, tile_id, logger)
-    else:
-        logger.info(
-            "Skipping grid alignment validation (using explicit spatial_meta "
-            "from HLS granule, coordinates guaranteed to match COG)"
-        )
+    # Runtime validation: skip since we're using explicit spatial_meta
+    logger.info(
+        "Skipping grid alignment validation (using explicit spatial_meta "
+        "from HLS granule, coordinates guaranteed to match COG)"
+    )
 
     logger.info(
         "Scenes Zarr store ready: %s (tile=%s grid_id=%s, %d time steps)",
@@ -491,6 +449,8 @@ def append_scene_to_zarr(
         zarr_store: Open zarr.Group from open_or_create_scenes_zarr().
         granule: The HLSGranule being appended.
         band_data: Dict mapping band name → 2-D numpy array (3660, 3660) in HLS native grid.
+                   Band names can be logical (e.g., "Coastal", "Blue") or native (e.g., "B02", "B03").
+                   The function dynamically creates Zarr arrays for whatever bands are provided.
         config: Configuration dictionary.
         cloud_cover: Scene cloud cover percentage (0-100, or NaN if unavailable).
         valid_pixel_pct: Clear pixel percentage after Fmask (0-100, or NaN).
@@ -566,6 +526,12 @@ def append_scene_to_zarr(
             )
             zarr_store[band_name].attrs["_ARRAY_DIMENSIONS"] = ["time", "y", "x"]
 
+            # Update dimension_names in root attrs to include this band
+            dimension_names = _json.loads(zarr_store.attrs.get("dimension_names", "{}"))
+            if band_name not in dimension_names:
+                dimension_names[band_name] = ["time", "y", "x"]
+                zarr_store.attrs["dimension_names"] = _json.dumps(dimension_names)
+
         # Resample data from HLS native grid (3660×3660) to S1-aligned grid
         resampled_data = _resample_hls_to_s1_grid(
             data, dst_height, dst_width, granule.tile_id, logger
@@ -577,63 +543,6 @@ def append_scene_to_zarr(
         t_idx, granule.granule_id, zarr_store["sensor"][t_idx],
         zarr_store["cloud_cover"][t_idx], zarr_store["valid_pixel_pct"][t_idx],
     )
-
-
-def compute_and_append_indices_to_zarr(
-    zarr_store: zarr.Group,
-    t_idx: int,
-    config: dict,
-) -> None:
-    """
-    Compute spectral indices from already-appended reflectance bands
-    and store them in the Zarr store.
-
-    Assumes reflectance bands (B02-B07) are already in the store at time index t_idx.
-
-    Args:
-        zarr_store: Open zarr.Group.
-        t_idx: Time index to compute indices for.
-        config: Configuration dictionary.
-    """
-    processing_cfg = config.get("processing", {})
-    indices_list = processing_cfg.get("indices", ["NDVI", "EVI", "NDWI", "NDBI", "NBR"])
-
-    # Load reflectance bands for this time step
-    bands_needed = {}
-    for band in ["B02", "B03", "B04", "B05", "B06", "B07"]:
-        if band in zarr_store:
-            bands_needed[band] = zarr_store[band][t_idx, :, :]
-
-    if len(bands_needed) < 6:
-        logger.warning("Not all reflectance bands available; skipping index computation")
-        return
-
-    # Compute indices
-    indices = compute_all_indices(bands_needed, indices_list)
-
-    # Store computed indices
-    zarr_cfg = config.get("output", {}).get("zarr_chunks", {})
-    chunks = (
-        zarr_cfg.get("time", 1),
-        zarr_cfg.get("y", 1024),
-        zarr_cfg.get("x", 1024),
-    )
-
-    for idx_name, idx_data in indices.items():
-        if idx_name not in zarr_store:
-            zarr_store.create_dataset(
-                idx_name,
-                shape=(t_idx + 1,) + idx_data.shape,
-                dtype=np.float32,
-                chunks=chunks,
-                fill_value=np.nan,
-                overwrite=False,
-            )
-            zarr_store[idx_name].attrs["_ARRAY_DIMENSIONS"] = ["time", "y", "x"]
-
-        zarr_store[idx_name][t_idx, :, :] = idx_data
-
-    logger.debug("Computed and stored indices at t_idx=%d", t_idx)
 
 
 # ---------------------------------------------------------------------------
@@ -670,131 +579,3 @@ def _extract_scene_datetime(granule: HLSGranule) -> np.int64:
             pass
 
     return np.int64(pd.Timestamp(granule.date).value)
-
-
-def build_scenes_zarr_from_disk(
-    base_dir: Path,
-    tile_id: str,
-    config: dict,
-    spatial_meta = None,
-) -> None:
-    """
-    Build or update scenes Zarr store from COG files already on disk.
-
-    Scans cog/ directory for scene COG files and appends scenes to the
-    Zarr store in chronological order. Directly scans COG files instead
-    of relying on catalog records.
-
-    Args:
-        base_dir: Output root directory.
-        tile_id: MGRS tile ID.
-        config: Configuration dictionary.
-        spatial_meta: Spatial metadata extracted from HLS granule.
-                      If provided, Zarr will use these coordinates.
-                      If None, will attempt to read from first COG file.
-    """
-    import re
-    import rasterio
-
-    cog_dir = base_dir / tile_id / "cog"
-    if not cog_dir.exists():
-        logger.warning("No COG directory for tile %s", tile_id)
-        return
-
-    zarr_path = base_dir / tile_id / "zarr" / "HLS_scenes.zarr"
-
-    # Scan COG directory for scene files
-    # Pattern: {tile_id}_{product}_{datetime}.tif or {tile_id}_{product}_{datetime}_valid{pct}.tif
-    cog_pattern = re.compile(rf"{tile_id}_(L30|S30)_(\d{{8}}T\d{{6}})(_valid\d{{3}})?\.tif$")
-
-    scene_files = []
-    for cog_file in cog_dir.glob("*.tif"):
-        match = cog_pattern.match(cog_file.name)
-        if match:
-            product = match.group(1)
-            datetime_str = match.group(2)
-            scene_files.append((cog_file, product, datetime_str))
-
-    if not scene_files:
-        logger.warning("No scene COG files found for tile %s in %s", tile_id, cog_dir)
-        return
-
-    # Sort by datetime
-    scene_files.sort(key=lambda x: x[2])
-    logger.info("Found %d scene COG files for tile %s", len(scene_files), tile_id)
-
-    # Extract first COG file for geospatial info
-    first_cog_file = scene_files[0][0] if scene_files else None
-
-    zarr_store = open_or_create_scenes_zarr(
-        zarr_path,
-        tile_id,
-        config,
-        first_cog_file=first_cog_file,
-        spatial_meta=spatial_meta
-    )
-
-    for cog_file, product, datetime_str in scene_files:
-        try:
-            # Parse datetime: YYYYMMDDTHHMMSS
-            year = int(datetime_str[0:4])
-            month = int(datetime_str[4:6])
-            day = int(datetime_str[6:8])
-            hour = int(datetime_str[9:11])
-            minute = int(datetime_str[11:13])
-            second = int(datetime_str[13:15])
-
-            scene_datetime = pd.Timestamp(year, month, day, hour, minute, second)
-
-            # Construct granule_id (approximate)
-            doy = scene_datetime.dayofyear
-            granule_id = f"HLS.{product}.T{tile_id}.{year}{doy:03d}T{hour:02d}{minute:02d}{second:02d}.v2.0"
-
-            # Load COG bands
-            band_data = {}
-            with rasterio.open(str(cog_file)) as src:
-                for i in range(1, src.count + 1):
-                    band_desc = src.descriptions[i - 1] or f"Band{i}"
-                    band_data[band_desc] = src.read(i)
-
-            if not band_data:
-                logger.warning("No band data in %s", cog_file.name)
-                continue
-
-            # Create granule object
-            from hlsgrits.hls_search import HLSGranule
-            granule = HLSGranule(
-                date=scene_datetime.date(),
-                granule_id=granule_id,
-                product=f"HLS{product}",
-                tile_id=tile_id,
-                cloud_cover=np.nan,
-                assets={},
-            )
-
-            # Append to Zarr
-            append_scene_to_zarr(
-                zarr_store,
-                granule,
-                band_data,
-                config,
-                cloud_cover=np.nan,
-                valid_pixel_pct=np.nan,
-            )
-            logger.debug("Appended scene %s to Zarr", granule_id)
-
-        except Exception as e:
-            logger.warning("Failed to process %s: %s", cog_file.name, e)
-            continue
-
-    logger.info(
-        "Scene Zarr update complete for tile %s: %d time steps",
-        tile_id, zarr_store["time"].shape[0],
-    )
-
-    # P1: Consolidate metadata for faster reading
-    try:
-        zarr.consolidate_metadata(str(zarr_path))
-        logger.info("Consolidated Zarr metadata for faster access")
-    except Exception as e:
-        logger.warning("Failed to consolidate Zarr metadata: %s", e)

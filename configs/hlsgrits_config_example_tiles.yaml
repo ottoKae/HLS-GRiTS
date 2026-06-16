@@ -74,7 +74,8 @@ processing:
   products: [HLSL30, HLSS30]
   composite_method: "median"
   min_valid_pixels: 3
-  spectral_bands: [B02, B03, B04, B05, B06, B07, B11]
+  # spectral_bands: [B01, B02, B03, B04, B05, B06, B07, B11]
+  spectral_bands: [B01, B02, B03, B04, B05, B06, B07, b09]
   indices: [NDVI, EVI, NDWI, NDBI, NBR]
   apply_scale_factor: true
   zarr_time_fix:

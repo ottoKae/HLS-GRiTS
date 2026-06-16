@@ -1,0 +1,147 @@
+# HLS-GRiTS-core configuration (8-band logical naming example)
+# ================================================================
+# This configuration uses 8-band physical-meaning naming:
+# Coastal, Blue, Green, Red, NIR, SWIR1, SWIR2, Cirrus
+#
+# Band mapping:
+#   L30 (Landsat):  B01→Coastal, B02→Blue, B03→Green, B04→Red,
+#                   B05→NIR, B06→SWIR1, B07→SWIR2, B09→Cirrus
+#   S30 (Sentinel):  B01→Coastal, B02→Blue, B03→Green, B04→Red,
+#                    B8A→NIR, B11→SWIR1, B12→SWIR2, B10→Cirrus
+
+roi:
+  # ===== Manual MGRS tiles (specify known tiles explicitly) =====
+  # manual_mgrs_tiles: ["46SEG"]
+  manual_mgrs_tiles: ["17MPU"]
+
+  # Multiple tiles (batch processing):
+  # manual_mgrs_tiles: ["46SEG", "46SFG", "46SGG"]
+
+  # Maximum cloud cover for HLS scene search (0-100%)
+  search_cloud_cover_max: 80
+
+time:
+  # Specific years and months for processing
+  years: [2025]
+  months: [1,2,3,4,5,6,7,8,9,10,11,12]
+
+output:
+  base_dir: "./output"
+  formats:
+    cog: true         # Cloud Optimized GeoTIFF with logical band names
+    zarr: true        # Zarr store with logical band names
+    preview: false    # Optional RGB preview images
+  cog_block_size: 512
+  zarr_chunks:
+    time: 1
+    y: 1024
+    x: 1024
+  disk_warn_gb: 50.0
+
+  # STAC metadata generation
+  stac:
+    enabled: true                    # Generate STAC Items and collection.json
+    write_items: true               # Write individual STAC Item JSON files
+    generate_collection: true       # Generate collection.json
+    extensions:
+      - datacube                    # datacube v2.3.0
+      - eo                          # eo v1.1.0
+      - processing                  # processing v1.2.0
+
+  # Preview image generation
+  preview:
+    enabled: true                   # Generate RGB preview PNGs
+    format: "png"                   # Image format
+    size: [512, 512]               # Preview dimensions [height, width]
+    bands_rgb: ["Red", "Green", "Blue"]  # Logical band names for RGB preview
+    stretch: true                   # Apply histogram stretching
+    lower_percentile: 2.0           # Lower percentile for contrast stretch
+    upper_percentile: 98.0          # Upper percentile for contrast stretch
+
+  # Catalog consolidation
+  catalog:
+    consolidate: true              # Merge tile catalogs to global catalog.parquet
+    compute_file_sizes: true       # Calculate actual file sizes on disk
+    validate_links: true           # Verify all STAC links resolve
+
+processing:
+  products: [HLSL30, HLSS30]
+  composite_method: "median"
+  min_valid_pixels: 3
+  # Use logical band names for 8-band workflow
+  # Coastal, Blue, Green, Red, NIR, SWIR1, SWIR2, Cirrus
+  spectral_bands: [Coastal, Blue, Green, Red, NIR, SWIR1, SWIR2, Cirrus]
+
+  # Optional: use a subset of the 8 bands
+  # spectral_bands: [Blue, Green, Red, NIR, SWIR1, SWIR2]
+
+  indices: [NDVI, EVI, NDWI, NDBI, NBR]
+  apply_scale_factor: true
+  zarr_time_fix:
+    enabled: true
+    create_backup: true
+    backup_dir: null
+
+  # Fmask interpretation mode:
+  #   "bitfield" — each bit is a separate flag (HLS v2.0 standard, NASA convention)
+  #   "discrete" — pixel values are class labels 0-5 (legacy, only for older data)
+  fmask_mode: "bitfield"
+
+  # Bitfield mode: bits indicating BAD pixels (pixel rejected if ANY bit is set)
+  # Bit 0=Cirrus, 1=Cloud, 2=Adjacent, 3=Shadow, 4=Snow/Ice, 5=Water, 6-7=Aerosol
+  # Default [1, 2, 3]: reject cloud + adjacent + shadow; keep water/snow/aerosol
+  fmask_reject_bits: [1, 2, 3]
+
+  # Discrete mode (legacy): Fmask class values considered valid
+  # Only used when fmask_mode: "discrete"
+  cloud_mask_flags: [0, 1]
+
+# Scene download settings
+scenes:
+  min_valid_pixels_pct: 10    # Reject scenes with < 10% valid pixels
+  # Use logical band names instead of native band names
+  bands: [Coastal, Blue, Green, Red, NIR, SWIR1, SWIR2, Cirrus]
+  include_fmask: true
+  output_format: "cog"
+  # Band packing mode:
+  #   "multiband" — single multi-band file per scene (recommended)
+  #   "separate"  — one file per band (legacy)
+  band_packing: "multiband"
+
+  # Scene-level Zarr time-series generation (optional)
+  # Preserves individual scene observations with per-acquisition timestamps
+  zarr_scenes:
+    enabled: true                    # Enable scene-level Zarr writes during download
+    store_name: "HLS_scenes.zarr"    # Optional: customize store name
+    rebuild_from_cogs: false         # Optional: rebuild entire store on each run
+
+parallel:
+  enabled: false      # serial mode for small tile lists
+  max_workers: 2
+
+memory:
+  max_memory_gb: "auto"
+  batch_strategy: "auto"
+
+network:
+  # Proxy URL (e.g., "http://proxy.corp.com:8080")
+  # If not set, reads HTTPS_PROXY / HTTP_PROXY from environment
+  # proxy: "http://127.0.0.1:7890"
+  proxy: null
+
+  # SSL certificate verification:
+  #   true     - use default (certifi bundle + truststore if available)
+  #   false    - DISABLE verification (insecure, use only for debugging)
+  #   "/path"  - path to custom CA bundle file (.pem)
+  ssl_verify: true
+
+  # Download method for HLS data:
+  #   "https" - HTTPS download (default, works from anywhere)
+  #   "s3"    - S3 direct access (requires running inside AWS us-west-2)
+  download_method: "https"
+
+logging:
+  file_level: "DEBUG"
+  console_level: "WARNING"
+  suppress_third_party: true
+  log_file: "./logs/hlsgrits_{timestamp}.log"
