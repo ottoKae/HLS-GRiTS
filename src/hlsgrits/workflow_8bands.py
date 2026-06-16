@@ -580,7 +580,7 @@ def run_multi_mgrs_monthly_workflow(config_path: str | Path) -> dict[str, Any]:
 # Scene-level workflow (new)
 # ---------------------------------------------------------------------------
 
-def run_scenes_download_workflow(config_path: str | Path) -> dict[str, Any]:
+def run_scenes_download_workflow(config_path: str | Path, progress_callback=None) -> dict[str, Any]:
     """
     Scene-download workflow: Config → MGRS tiles → Individual scene downloads.
 
@@ -589,6 +589,8 @@ def run_scenes_download_workflow(config_path: str | Path) -> dict[str, Any]:
 
     Args:
         config_path: Path to YAML configuration file.
+        progress_callback: Optional callable(event_type, tile_id, **kwargs) for progress updates.
+                          Event types: "tile_start", "tile_complete", "scene_search", "scenes_download"
 
     Returns:
         Dict mapping tile_id → result dict with keys:
@@ -653,6 +655,10 @@ def run_scenes_download_workflow(config_path: str | Path) -> dict[str, Any]:
             logger.info("Processing scenes for tile: %s", tile_id)
             logger.info("=" * 60)
 
+            # Notify CLI: tile processing started
+            if progress_callback:
+                progress_callback("tile_start", tile_id=tile_id)
+
             base_dir = Path(config.get("output", {}).get("base_dir", "./output"))
             roi_cfg = config.get("roi", {})
             processing_cfg = config.get("processing", {})
@@ -676,6 +682,10 @@ def run_scenes_download_workflow(config_path: str | Path) -> dict[str, Any]:
                     tile_id, start_str, end_str,
                 )
 
+                # Notify CLI: scene search started
+                if progress_callback:
+                    progress_callback("scene_search", tile_id=tile_id, start_date=start_str, end_date=end_str)
+
                 granules = search_hls_granules(
                     tile_id=tile_id,
                     start_date=start_str,
@@ -697,6 +707,11 @@ def run_scenes_download_workflow(config_path: str | Path) -> dict[str, Any]:
 
                 # Download scenes (COG + Zarr written synchronously by scene_downloader)
                 results_list = downloader.download_scenes(granules, skip_existing=True)
+
+                # Notify CLI: scenes downloaded
+                if progress_callback:
+                    progress_callback("scenes_download", tile_id=tile_id, n_downloaded=len(results_list))
+
                 for result in results_list:
                     if result.status in ("ok", "partial"):
                         n_scenes_ok += 1
@@ -744,6 +759,10 @@ def run_scenes_download_workflow(config_path: str | Path) -> dict[str, Any]:
             else:
                 tile_status = "success"
                 tile_error = None
+
+            # Notify CLI: tile processing complete
+            if progress_callback:
+                progress_callback("tile_complete", tile_id=tile_id, n_ok=n_scenes_ok, n_fail=n_scenes_fail)
 
             return {
                 "tile_id": tile_id,
