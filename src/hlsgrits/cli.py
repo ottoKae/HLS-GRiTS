@@ -388,7 +388,7 @@ def cmd_mosaic(args) -> None:
 
 def cmd_process_scenes(args) -> None:
     """Download individual HLS scenes for specified date range."""
-    from hlsgrits.workflow import run_scenes_download_workflow
+    from hlsgrits.workflow import run_scenes_download_workflow, setup_logging
 
     config_path = Path(args.config)
     if not config_path.exists():
@@ -398,14 +398,19 @@ def cmd_process_scenes(args) -> None:
     _rule("HLS-GRiTS: Scene Downloader")
     _print(f"Config: {config_path}")
 
-    # Show output directory from config before starting
+    # Show output directory and log file from config before starting
     try:
         from hlsgrits.workflow import load_config
         _cfg = load_config(config_path)
         _base_dir = _cfg.get("output", {}).get("base_dir", "(not set)")
         _print(f"Output directory : {_base_dir}")
-    except Exception:
-        pass
+
+        # Setup logging to get log file path early
+        log_file, _ = setup_logging(_cfg)
+        _print(f"Log file         : {log_file}")
+    except Exception as e:
+        _print(f"[yellow]Warning: Could not get log file path: {e}[/yellow]")
+        log_file = None
 
     import pandas as pd
 
@@ -447,13 +452,6 @@ def cmd_process_scenes(args) -> None:
     _print(f"Total scenes fail: {total_scenes_fail}")
     _print(f"Output directory : {_base_dir}")
     _print(f"Total time       : {duration}")
-
-    # Extract and display log file path
-    log_file = None
-    for r in results.values():
-        if r.get("log_file"):
-            log_file = r.get("log_file")
-            break
     if log_file:
         _print(f"Log file         : {log_file}")
 
@@ -498,6 +496,7 @@ def cmd_process_scenes(args) -> None:
 def cmd_process_scenes_8bands(args) -> None:
     """Download individual HLS scenes using 8-band logical naming (Coastal/Blue/Green/Red/NIR/SWIR1/SWIR2/Cirrus)."""
     from hlsgrits.workflow_8bands import run_scenes_download_workflow_8bands
+    from hlsgrits.workflow import setup_logging
 
     config_path = Path(args.config)
     if not config_path.exists():
@@ -507,14 +506,19 @@ def cmd_process_scenes_8bands(args) -> None:
     _rule("HLS-GRiTS: 8-Band Scene Downloader")
     _print(f"Config: {config_path}")
 
-    # Show output directory from config before starting
+    # Show output directory and log file from config before starting
     try:
         from hlsgrits.workflow import load_config
         _cfg = load_config(config_path)
         _base_dir = _cfg.get("output", {}).get("base_dir", "(not set)")
         _print(f"Output directory : {_base_dir}")
-    except Exception:
-        pass
+
+        # Setup logging to get log file path early
+        log_file, _ = setup_logging(_cfg)
+        _print(f"Log file         : {log_file}")
+    except Exception as e:
+        _print(f"[yellow]Warning: Could not get log file path: {e}[/yellow]")
+        log_file = None
 
     import pandas as pd
 
@@ -535,13 +539,6 @@ def cmd_process_scenes_8bands(args) -> None:
     _print(f"Total scenes fail: {total_scenes_fail}")
     _print(f"Output directory : {_base_dir}")
     _print(f"Total time       : {duration}")
-
-    # Extract and display log file path
-    log_file = None
-    for r in results.values():
-        if r.get("log_file"):
-            log_file = r.get("log_file")
-            break
     if log_file:
         _print(f"Log file         : {log_file}")
 
