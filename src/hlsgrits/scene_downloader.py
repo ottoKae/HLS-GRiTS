@@ -74,7 +74,7 @@ class SceneDownloader:
       - Band level: Sequential or async gather (configurable)
     """
 
-    def __init__(self, config: dict, tile_id: str, base_dir: Path):
+    def __init__(self, config: dict, tile_id: str, base_dir: Path, band_alias: dict = None):
         """
         Initialize downloader for one tile.
 
@@ -82,10 +82,15 @@ class SceneDownloader:
             config: Full configuration dictionary.
             tile_id: MGRS tile ID (e.g., '50SKE').
             base_dir: Output root directory.
+            band_alias: Optional band name mapping dict. If provided, maps logical names
+                       to product-specific native names. Format:
+                       {product: {logical_name: native_name, ...}, ...}
+                       Example: {"HLSL30": {"Coastal": "B01", "Blue": "B02", ...}, ...}
         """
         self.tile_id = tile_id
         self.base_dir = Path(base_dir)
         self.config = config
+        self.band_alias = band_alias
 
         scenes_cfg = config.get("scenes", {})
         parallel_cfg = config.get("parallel", {})
@@ -196,31 +201,47 @@ class SceneDownloader:
         band_data = {}
         for band in bands_requested:
             try:
+                # Map logical band name to native band name if band_alias is provided
+                native_band_name = band
+                logical_band_name = band
+
+                if self.band_alias is not None:
+                    # Get the product-specific mapping
+                    product = granule.product  # "HLSL30" or "HLSS30"
+                    if product in self.band_alias and band in self.band_alias[product]:
+                        native_band_name = self.band_alias[product][band]
+                        logger.debug(
+                            "Mapping logical band %s → native band %s for %s",
+                            band, native_band_name, product
+                        )
+                    # For non-mapped bands (like Fmask), use as-is
+
                 # Get geo_info from the first band downloaded
                 if geo_info is None:
-                    result = stream_granule_band(granule, band, return_geo_info=True)
+                    result = stream_granule_band(granule, native_band_name, return_geo_info=True)
                     if result is None:
                         logger.warning(
-                            "Failed to download band %s from %s",
-                            band, granule.granule_id,
+                            "Failed to download band %s (native: %s) from %s",
+                            logical_band_name, native_band_name, granule.granule_id,
                         )
                         continue
                     data, geo_info = result
                     logger.info(
                         "Extracted geo info from %s: origin=(%.2f, %.2f), size=%dx%d",
-                        band, geo_info['transform'].c, geo_info['transform'].f,
+                        native_band_name, geo_info['transform'].c, geo_info['transform'].f,
                         geo_info['width'], geo_info['height']
                     )
                 else:
-                    data = stream_granule_band(granule, band, return_geo_info=False)
+                    data = stream_granule_band(granule, native_band_name, return_geo_info=False)
                     if data is None:
                         logger.warning(
-                            "Failed to download band %s from %s",
-                            band, granule.granule_id,
+                            "Failed to download band %s (native: %s) from %s",
+                            logical_band_name, native_band_name, granule.granule_id,
                         )
                         continue
 
-                band_data[band] = data
+                # Store using logical band name for consistency
+                band_data[logical_band_name] = data
             except Exception as e:
                 logger.warning(
                     "Error downloading band %s from %s: %s",
@@ -308,11 +329,15 @@ class SceneDownloader:
                     height=geo_info['height'],
                 )
 
+                # Extract actual band names from band_data for Zarr metadata
+                band_names_for_zarr = list(band_data.keys())
+
                 zarr_store = open_or_create_scenes_zarr(
                     zarr_path,
                     granule.tile_id,
                     self.config,
                     spatial_meta=spatial_meta,
+                    band_names=band_names_for_zarr,
                 )
 
                 append_scene_to_zarr(

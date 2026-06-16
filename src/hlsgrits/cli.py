@@ -474,6 +474,94 @@ def cmd_process_scenes(args) -> None:
         sys.exit(1)
 
 
+def cmd_process_scenes_8bands(args) -> None:
+    """Download individual HLS scenes using 8-band logical naming (Coastal/Blue/Green/Red/NIR/SWIR1/SWIR2/Cirrus)."""
+    from hlsgrits.workflow_8bands import run_scenes_download_workflow_8bands
+
+    config_path = Path(args.config)
+    if not config_path.exists():
+        _print(f"[red]ERROR: Config file not found: {config_path}[/red]")
+        sys.exit(1)
+
+    _rule("HLS-GRiTS: 8-Band Scene Downloader")
+    _print(f"Config: {config_path}")
+
+    # Show output directory from config before starting
+    try:
+        from hlsgrits.workflow import load_config
+        _cfg = load_config(config_path)
+        _base_dir = _cfg.get("output", {}).get("base_dir", "(not set)")
+        _print(f"Output directory : {_base_dir}")
+    except Exception:
+        pass
+
+    import pandas as pd
+
+    start_time = pd.Timestamp.now()
+    results = run_scenes_download_workflow_8bands(config_path)
+    duration = pd.Timestamp.now() - start_time
+
+    success_count = sum(1 for r in results.values() if r.get("status") == "success")
+    failed_count = len(results) - success_count
+    total_scenes_ok = sum(r.get("n_scenes_ok", 0) for r in results.values())
+    total_scenes_fail = sum(r.get("n_scenes_fail", 0) for r in results.values())
+
+    _rule("Scene Download Summary")
+    _print(f"Total tiles      : {len(results)}")
+    _print(f"Success          : {success_count}")
+    _print(f"Failed           : {failed_count}")
+    _print(f"Total scenes ok  : {total_scenes_ok}")
+    _print(f"Total scenes fail: {total_scenes_fail}")
+    _print(f"Output directory : {_base_dir}")
+    _print(f"Total time       : {duration}")
+
+    # Extract and display log file path
+    log_file = None
+    for r in results.values():
+        if r.get("log_file"):
+            log_file = r.get("log_file")
+            break
+    if log_file:
+        _print(f"Log file         : {log_file}")
+
+    # Per-tile scene summary
+    for tile_id, r in results.items():
+        n_found = r.get("n_granules_found", 0)
+        tile_out = r.get("output_dir", "")
+        _print(
+            f"\n  Tile {tile_id}: {n_found} granules found, "
+            f"{r.get('n_scenes_ok', 0)} ok, "
+            f"{r.get('n_scenes_fail', 0)} failed"
+            + (f"\n  Output: {tile_out}" if tile_out else "")
+        )
+        # Per-scene detail
+        details = r.get("scene_details", [])
+        for d in details:
+            gid = d.get("granule_id", "")
+            status = d.get("status", "")
+            valid_pct = d.get("valid_pct", float("nan"))
+            error = d.get("error", "")
+            if status in ("ok", "partial"):
+                _print(f"    [OK]   {gid} (valid={valid_pct:.1f}%)")
+            else:
+                _print(f"    [SKIP] {gid} -- {error}")
+
+    if all(r.get("status") == "success" for r in results.values()):
+        _print("[bold green]Scene download completed successfully.[/bold green]")
+        sys.exit(0)
+    else:
+        log_file_msg = ""
+        for r in results.values():
+            if r.get("log_file"):
+                log_file_msg = f"\n  Log file: {r.get('log_file')}"
+                break
+        _print(
+            "[bold yellow]WARNING: Some tiles failed. "
+            f"Check logs for details.{log_file_msg}[/bold yellow]"
+        )
+        sys.exit(1)
+
+
 def cmd_scenes_search(args) -> None:
     """Search for available HLS scenes without downloading."""
     from hlsgrits.hls_search import search_hls_granules
@@ -640,6 +728,14 @@ Examples:
     )
     p_process_scenes.add_argument("--config", required=True, help="Path to YAML config file")
     p_process_scenes.set_defaults(func=cmd_process_scenes)
+
+    # ── process_scenes_8bands ────────────────────────────────────────────────
+    p_process_scenes_8bands = subparsers.add_parser(
+        "process_scenes_8bands",
+        help="Download HLS scenes using 8-band logical naming (Coastal/Blue/Green/Red/NIR/SWIR1/SWIR2/Cirrus)"
+    )
+    p_process_scenes_8bands.add_argument("--config", required=True, help="Path to YAML config file")
+    p_process_scenes_8bands.set_defaults(func=cmd_process_scenes_8bands)
 
     # ── catalog ──────────────────────────────────────────────────────────────
     p_catalog = subparsers.add_parser("catalog", help="Catalog management")
