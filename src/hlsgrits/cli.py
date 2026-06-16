@@ -409,8 +409,29 @@ def cmd_process_scenes(args) -> None:
 
     import pandas as pd
 
+    # Define progress callback for real-time CLI output
+    def progress_callback(event_type, **kwargs):
+        """Callback for workflow progress events."""
+        if event_type == "tile_start":
+            tile_id = kwargs.get("tile_id", "?")
+            _print(f"\n[cyan]Tile {tile_id}: Starting scene download...[/cyan]")
+        elif event_type == "scene_search":
+            tile_id = kwargs.get("tile_id", "?")
+            start_date = kwargs.get("start_date", "?")
+            end_date = kwargs.get("end_date", "?")
+            _print(f"  Searching for scenes: {start_date} to {end_date}")
+        elif event_type == "scenes_download":
+            tile_id = kwargs.get("tile_id", "?")
+            n_downloaded = kwargs.get("n_downloaded", 0)
+            _print(f"  Downloaded {n_downloaded} scene(s)")
+        elif event_type == "tile_complete":
+            tile_id = kwargs.get("tile_id", "?")
+            n_ok = kwargs.get("n_ok", 0)
+            n_fail = kwargs.get("n_fail", 0)
+            _print(f"[green]Tile {tile_id}: Complete ({n_ok} ok, {n_fail} failed)[/green]")
+
     start_time = pd.Timestamp.now()
-    results = run_scenes_download_workflow(config_path)
+    results = run_scenes_download_workflow(config_path, progress_callback=progress_callback)
     duration = pd.Timestamp.now() - start_time
 
     success_count = sum(1 for r in results.values() if r.get("status") == "success")
