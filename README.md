@@ -62,6 +62,78 @@ hlsgrits process --config configs/hlsgrits_config_PNG.yaml
 
 ---
 
+## 波段设计：L30 / S30 传感器协调（Harmonization）
+
+HLS 项目同时提供来自两套传感器的一致地表观测：
+
+- **OLI**（Operational Land Imager）—— 搭载于 NASA/USGS 联合的 **Landsat 8 / Landsat 9**（HLS 产品代号 **L30**）
+- **MSI**（Multispectral Imager）—— 搭载于欧洲 Copernicus **Sentinel-2A / 2B / 2C**（HLS 产品代号 **S30**）
+
+得益于 Landsat（L30）与 Sentinel-2（S30）两种仪器在光谱上的高度相似性，对其进行传感器间数据协调（harmonization）后，可生成时间频率更高的影像产品，服务于地表监测与各类应用。
+
+### 逻辑波段映射表
+
+两套传感器虽然观测的物理波长几乎相同，但**波段编号命名不一致**。`HLS-GRiTS-core` 在配置中统一使用 **L30 风格的逻辑波段名**（如 `B05` 表示 NIR），下载时自动将其解析为各产品的真实文件命名：
+
+| 逻辑名 | 波长 (μm) | L30 原生 | S30 原生 | 需要映射 |
+| :--- | :--- | :--- | :--- | :--- |
+| Coastal | 0.43–0.45 | B01 | B01 | 不需要 |
+| Blue | 0.45–0.51 | B02 | B02 | 不需要 |
+| Green | 0.53–0.59 | B03 | B03 | 不需要 |
+| Red | 0.64–0.67 | B04 | B04 | 不需要 |
+| NIR | 0.85–0.88 | B05 | **B8A** | **需要** |
+| SWIR1 | 1.57–1.65 | B06 | **B11** | **需要** |
+| SWIR2 | 2.11–2.29 | B07 | **B12** | **需要** |
+| Cirrus | 1.36–1.38 | B09 | B10 | **需要** |
+
+> **为什么 NIR 用 S2 的 B8A 而不是 B08？** Sentinel-2 的 B08（宽 NIR，10 m）带宽较宽，与 Landsat OLI 的 B05 光谱响应差异较大；而 B8A（窄 NIR，20 m）的带宽与中心波长更接近 OLI B05，因此 HLS 协调时选用 B8A，以保证 L30 与 S30 的 NIR 反射率可直接互换比较。
+
+### 在代码中的实现
+
+映射关系定义在 [`src/hlsgrits/hls_search.py`](src/hlsgrits/hls_search.py) 的 `HLS_BAND_ALIAS`：
+
+```python
+HLS_BAND_ALIAS = {
+    "HLSS30": {
+        "B05": "B8A",   # NIR  narrow (S2 band 8A)
+        "B06": "B11",   # SWIR-1       (S2 band 11)
+        "B07": "B12",   # SWIR-2       (S2 band 12)
+    },
+    "HLSL30": {},       # Landsat 原生即为 B05/B06/B07，无需映射
+}
+```
+
+下载单个波段时，`HLSGranule.get_band_url(logical_band)` 会先按当前产品查表，把逻辑名翻译成真实文件后缀再取 URL：
+
+- 对 **L30**：`B05` → `B05`（直通）
+- 对 **S30**：`B05` → `B8A`、`B06` → `B11`、`B07` → `B12`
+
+因此无论数据来自哪个传感器，合成与指数计算阶段看到的都是**同一套逻辑波段名**，下游分析无需关心来源。每个像素的实际来源记录在输出的 `data_source` 波段中（1=L30，2=S30，3=两者）。
+
+### 与 YAML 配置的对应
+
+`processing.spectral_bands` 使用的就是上表中的**逻辑名**（L30 风格命名）：
+
+```yaml
+processing:
+  # 输出波段配置（使用逻辑波段名；S30 的别名映射由系统自动完成）
+  #   B02 — 蓝   (Blue)        L30: B02 / S30: B02
+  #   B03 — 绿   (Green)       L30: B03 / S30: B03
+  #   B04 — 红   (Red)         L30: B04 / S30: B04
+  #   B05 — 近红外 (NIR)        L30: B05 / S30: B8A
+  #   B06 — 短波红外1 (SWIR-1)  L30: B06 / S30: B11
+  #   B07 — 短波红外2 (SWIR-2)  L30: B07 / S30: B12
+  spectral_bands: [B02, B03, B04, B05, B06, B07]
+```
+
+**说明：**
+
+- 默认输出 6 个反射率波段 `B02–B07`，覆盖可见光 + NIR + 双 SWIR，足以计算全部 5 个内置指数（NDVI/EVI/NDWI/NDBI/NBR）。
+- 表中的 **Coastal（B01）** 与 **Cirrus（L30 B09 / S30 B10）** 属于 HLS 协调设计的完整波段集，但**默认不纳入合成输出**（前者多用于气溶胶反演，后者用于卷云检测；像素级云/卷云筛选已由 Fmask 统一处理）。
+- 增删 `spectral_bands` 时务必使用**逻辑名**：例如若要 NIR，写 `B05` 而非 `B8A`——系统会针对 S30 自动完成映射；直接写 S30 原生名会导致 L30 场景找不到对应波段。
+
+---
+
 ## 输出产品
 
 `HLS-GRiTS-core` 生成**分析就绪（ARD）月度合成产品**，以 COG + Zarr 两种格式存储。
