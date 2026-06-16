@@ -32,6 +32,8 @@ htmlcov/
 nosetests.xml
 coverage.xml
 *.cover
+tests/
+docs/
 
 # Type checking
 .mypy_cache/
