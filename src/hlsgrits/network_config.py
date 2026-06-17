@@ -172,10 +172,14 @@ def get_session(
 
 def patch_earthaccess_session() -> None:
     """
-    Monkey-patch earthaccess's internal session to use our SSL/proxy settings.
+    Monkey-patch earthaccess's internal session to use our SSL/proxy settings
+    and increase CMR query timeout.
 
-    earthaccess uses requests internally but doesn't expose SSL config.
-    This patches the session AFTER login to inject our verify/proxy settings.
+    earthaccess uses requests internally but doesn't expose SSL config or timeout.
+    This patches the session AFTER login to inject our settings:
+    - SSL verification (custom CA or disable)
+    - Proxy configuration
+    - CMR query timeout (120 seconds, up from default 30s)
     """
     try:
         import earthaccess
@@ -192,6 +196,14 @@ def patch_earthaccess_session() -> None:
                 session.verify = _ssl_verify
             if _proxy_dict:
                 session.proxies.update(_proxy_dict)
-            logger.debug("Patched earthaccess session with network config")
+
+            # Set CMR query timeout to 120 seconds (default is 30s)
+            # Format: (connect_timeout, read_timeout)
+            session.timeout = (30, 120)  # 30s to establish connection, 120s to receive data
+
+            logger.debug(
+                "Patched earthaccess session with network config (timeout=%s)",
+                session.timeout,
+            )
     except Exception as e:
         logger.debug("Could not patch earthaccess session: %s", e)
