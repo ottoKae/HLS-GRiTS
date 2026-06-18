@@ -223,29 +223,36 @@ def tile_ul_coords(tile_id: str) -> tuple[float, float]:
 
 
 @lru_cache(maxsize=1)
-def _load_s1_mgrs_grid():
+def _load_s1_mgrs_index():
     """
-    Load the authoritative MGRS land grid (true tile polygons) as a GeoDataFrame.
+    Build a spatial index over the authoritative MGRS land grid.
 
-    Returns a GeoDataFrame in EPSG:4326 with a 'mgrs_tile_id' column and a
-    spatial index, or None if the file or geopandas is unavailable.
+    Reads s1_mgrs.parquet (a GeoParquet with WKB geometries) using pyarrow and
+    shapely directly — deliberately avoiding geopandas, whose import is very
+    slow (10+ s, far worse on Windows/conda cold starts) and unnecessary here.
+
+    Returns:
+        (shapely.STRtree, list[str] tile_ids) aligned by index, or None if the
+        file or required libraries are unavailable.
     """
     if not _S1_MGRS_PATH.exists():
         return None
     try:
-        import geopandas as gpd
+        import pyarrow.parquet as pq
+        from shapely import from_wkb, STRtree
     except ImportError:
         logger.warning(
-            "geopandas is not installed; falling back to bounding-box WKT tile "
-            "detection (less accurate). Install geopandas for precise results."
+            "pyarrow/shapely unavailable; falling back to bounding-box WKT tile "
+            "detection (less accurate)."
         )
         return None
 
-    gdf = gpd.read_parquet(str(_S1_MGRS_PATH))
-    # Touch the spatial index so it is built once and cached with the GeoDataFrame
-    _ = gdf.sindex
-    logger.debug("S1 MGRS grid loaded: %d tiles (true polygons)", len(gdf))
-    return gdf
+    tbl = pq.read_table(str(_S1_MGRS_PATH), columns=["mgrs_tile_id", "geometry"])
+    tile_ids = [str(x) for x in tbl.column("mgrs_tile_id").to_pylist()]
+    geoms = from_wkb(tbl.column("geometry").to_pylist())
+    tree = STRtree(geoms)
+    logger.debug("S1 MGRS spatial index built: %d tiles (true polygons)", len(tile_ids))
+    return tree, tile_ids
 
 
 def _get_tiles_for_wkt_bbox(wkt_str: str) -> list[str]:
@@ -307,8 +314,8 @@ def get_tiles_for_wkt(wkt_str: str) -> list[str]:
     except Exception as e:
         raise ValueError(f"Invalid WKT geometry: {e}") from e
 
-    gdf = _load_s1_mgrs_grid()
-    if gdf is None:
+    index = _load_s1_mgrs_index()
+    if index is None:
         logger.warning(
             "Authoritative MGRS grid (%s) unavailable; using legacy bounding-box "
             "tile detection, which may over-include tiles.",
@@ -318,15 +325,11 @@ def get_tiles_for_wkt(wkt_str: str) -> list[str]:
         logger.info("Found %d MGRS tiles intersecting WKT region (bbox fallback)", len(matching))
         return matching
 
-    # Spatial-index pre-filter on the ROI bounds, then exact polygon intersection
-    candidate_idx = list(gdf.sindex.query(roi, predicate="intersects"))
-    if candidate_idx:
-        hits = gdf.iloc[candidate_idx]
-        hits = hits[hits.geometry.intersects(roi)]
-    else:
-        hits = gdf.iloc[0:0]
-
-    matching = sorted(hits["mgrs_tile_id"].astype(str).tolist())
+    # STRtree.query with predicate="intersects" applies the exact geometry
+    # predicate (not just bounding boxes), so no second filtering pass is needed.
+    tree, tile_ids = index
+    candidate_idx = tree.query(roi, predicate="intersects")
+    matching = sorted({tile_ids[i] for i in candidate_idx})
     logger.info("Found %d MGRS tiles intersecting WKT region", len(matching))
     return matching
 
