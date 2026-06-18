@@ -36,6 +36,11 @@ HLS_PIXEL_SIZE_M: float = 30.0
 
 _LUT_PATH = Path(__file__).parent / "data" / "mgrs_grid.parquet"
 
+# Authoritative MGRS land grid with true tile polygons (EPSG:4326), shared with
+# S1-GRiTS-core. Used for accurate WKT-based tile detection. Columns:
+#   mgrs_tile_id, utm_epsg, utm_wkt, geometry (Polygon/MultiPolygon, WGS84)
+_S1_MGRS_PATH = Path(__file__).parent / "data" / "s1_mgrs.parquet"
+
 
 # ---------------------------------------------------------------------------
 # LUT loading
@@ -217,18 +222,39 @@ def tile_ul_coords(tile_id: str) -> tuple[float, float]:
     return float(meta["ul_easting"]), float(meta["ul_northing"])
 
 
-def get_tiles_for_wkt(wkt_str: str) -> list[str]:
+@lru_cache(maxsize=1)
+def _load_s1_mgrs_grid():
     """
-    Return MGRS tile IDs whose bounding box intersects a WKT polygon.
+    Load the authoritative MGRS land grid (true tile polygons) as a GeoDataFrame.
 
-    Requires the bundled MGRS grid LUT. Falls back to an empty list with a
-    warning if the LUT is not present.
+    Returns a GeoDataFrame in EPSG:4326 with a 'mgrs_tile_id' column and a
+    spatial index, or None if the file or geopandas is unavailable.
+    """
+    if not _S1_MGRS_PATH.exists():
+        return None
+    try:
+        import geopandas as gpd
+    except ImportError:
+        logger.warning(
+            "geopandas is not installed; falling back to bounding-box WKT tile "
+            "detection (less accurate). Install geopandas for precise results."
+        )
+        return None
 
-    Args:
-        wkt_str: WKT polygon string in EPSG:4326
+    gdf = gpd.read_parquet(str(_S1_MGRS_PATH))
+    # Touch the spatial index so it is built once and cached with the GeoDataFrame
+    _ = gdf.sindex
+    logger.debug("S1 MGRS grid loaded: %d tiles (true polygons)", len(gdf))
+    return gdf
 
-    Returns:
-        Sorted list of intersecting MGRS tile IDs
+
+def _get_tiles_for_wkt_bbox(wkt_str: str) -> list[str]:
+    """
+    Legacy bounding-box WKT tile detection over the enumerated mgrs_grid LUT.
+
+    Kept as a fallback only. This OVER-INCLUDES tiles because MGRS squares
+    become skewed quadrilaterals in lon/lat and their bounding boxes overlap
+    neighbours. Prefer get_tiles_for_wkt(), which uses true tile polygons.
     """
     from shapely import wkt as shapely_wkt
     from shapely.geometry import box
@@ -254,8 +280,55 @@ def get_tiles_for_wkt(wkt_str: str) -> list[str]:
         if roi.intersects(tile_box):
             matching.append(tile_id)
 
-    logger.info("Found %d MGRS tiles intersecting WKT region", len(matching))
     return sorted(matching)
+
+
+def get_tiles_for_wkt(wkt_str: str) -> list[str]:
+    """
+    Return MGRS tile IDs whose true footprint intersects a WKT polygon.
+
+    Uses the authoritative MGRS land grid (s1_mgrs.parquet), which stores the
+    real tile polygons in EPSG:4326. This is accurate because it intersects the
+    actual (skewed) tile geometry rather than its lon/lat bounding box.
+
+    If the authoritative grid (or geopandas) is unavailable, falls back to the
+    legacy bounding-box method over mgrs_grid.parquet, which over-includes tiles.
+
+    Args:
+        wkt_str: WKT polygon string in EPSG:4326
+
+    Returns:
+        Sorted list of intersecting MGRS tile IDs
+    """
+    from shapely import wkt as shapely_wkt
+
+    try:
+        roi = shapely_wkt.loads(wkt_str)
+    except Exception as e:
+        raise ValueError(f"Invalid WKT geometry: {e}") from e
+
+    gdf = _load_s1_mgrs_grid()
+    if gdf is None:
+        logger.warning(
+            "Authoritative MGRS grid (%s) unavailable; using legacy bounding-box "
+            "tile detection, which may over-include tiles.",
+            _S1_MGRS_PATH,
+        )
+        matching = _get_tiles_for_wkt_bbox(wkt_str)
+        logger.info("Found %d MGRS tiles intersecting WKT region (bbox fallback)", len(matching))
+        return matching
+
+    # Spatial-index pre-filter on the ROI bounds, then exact polygon intersection
+    candidate_idx = list(gdf.sindex.query(roi, predicate="intersects"))
+    if candidate_idx:
+        hits = gdf.iloc[candidate_idx]
+        hits = hits[hits.geometry.intersects(roi)]
+    else:
+        hits = gdf.iloc[0:0]
+
+    matching = sorted(hits["mgrs_tile_id"].astype(str).tolist())
+    logger.info("Found %d MGRS tiles intersecting WKT region", len(matching))
+    return matching
 
 
 def build_mgrs_lut(
