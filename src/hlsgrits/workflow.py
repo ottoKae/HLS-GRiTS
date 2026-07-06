@@ -59,6 +59,11 @@ def load_config(config_path: str | Path) -> dict[str, Any]:
     with open(config_path, "r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
 
+    # Frozen band schema: only YAML-listed bands from the core schema may be
+    # downloaded/processed. Fail fast before any tile work starts.
+    from hlsgrits.band_schema import validate_config_bands
+    validate_config_bands(config)
+
     logger.info("Config loaded: %s", config_path)
     return config
 

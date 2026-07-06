@@ -1,0 +1,55 @@
+# =============================================================================
+# HLS-GRiTS Product Registry
+# =============================================================================
+# Same registry format as S1-GRiTS config/s1grits_products.yaml so that the
+# S1-GRiTS v3 core (Option D architecture: S1-GRiTS core + HLS product module)
+# can load both registries with one loader.
+#
+# Fields:
+#   collection_id   — STAC collection identity (hls-grits-* namespace;
+#                     never collides with s1grits-*)
+#   time_varying    — true (time-series) or false
+#   array_dims      — Zarr dimension layout
+#   derived_from    — minimum guaranteed bands (canonical physical names,
+#                     from the FROZEN band schema hls-core-bands@1.0;
+#                     see src/hlsgrits/band_schema.py)
+#   variant_fields  — workflow config dotted-paths that affect product
+#                     semantics (candidate inputs for a future
+#                     processing_signature, mirroring S1-GRiTS)
+#
+# Band governance: the band universe for BOTH products is the frozen
+# hls-core-bands@1.0 schema. Adding bands requires a versioned extension
+# file (band_schema.load_band_extension), never an edit to this registry
+# or to the core schema.
+# =============================================================================
+
+schema_version: 1
+band_schema: hls-core-bands@1.0
+
+products:
+  # --- Per-acquisition HLS scenes (tile-level ingestion, no blockwise logic) ---
+  scenes:
+    collection_id: hls-grits-scenes
+    time_varying: true
+    array_dims: ["time", "y", "x"]
+    derived_from: ["Blue", "Green", "Red", "NIR"]
+    variant_fields:
+      - scenes.bands
+      - processing.fmask_mode
+      - processing.fmask_reject_bits
+      - processing.apply_scale_factor
+
+  # --- Monthly cloud-masked composites (HLS temporal aggregation;
+  #     conceptually DISTINCT from S1 smonthly speckle compositing) ---
+  monthly:
+    collection_id: hls-grits-monthly
+    time_varying: true
+    array_dims: ["time", "y", "x"]
+    derived_from: ["Blue", "Green", "Red", "NIR"]
+    variant_fields:
+      - processing.spectral_bands
+      - processing.composite_method
+      - processing.min_valid_pixels
+      - processing.fmask_mode
+      - processing.fmask_reject_bits
+      - processing.indices
