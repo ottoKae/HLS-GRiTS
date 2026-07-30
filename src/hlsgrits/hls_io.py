@@ -44,6 +44,16 @@ from rasterio.transform import Affine
 import zarr
 
 from hlsgrits.canonical_catalog import make_grid_id, GRID_ID_VERSION, normalize_catalog_record, upsert_catalog
+from hlsgrits.cube_contract import (
+    CUBE_CONTRACT_VERSION,
+    HLS_COLLECTIONS,
+    HLS_PRODUCT_MONTHLY,
+    SOURCE_HLS,
+    ZARR_DIM_ORDER,
+    format_grid_name,
+    nodata_for,
+)
+from hlsgrits.zarr_cf import add_cf_grid_mapping
 from hlsgrits.cloud_mask import make_valid_mask, make_valid_mask_from_config, DEFAULT_VALID_FLAGS
 from hlsgrits.compositing import composite_observation_stack, count_valid_obs
 from hlsgrits.hls_search import HLSGranule, HLS_BAND_ALIAS
@@ -689,7 +699,8 @@ def open_or_create_zarr_store(
     if "x" not in store:
         store.create_array(
             "x", data=xs.astype(np.float64),
-            chunks=(spatial_meta.width,)
+            chunks=(spatial_meta.width,),
+            dimension_names=["x"],
         )
         store["x"].attrs["_ARRAY_DIMENSIONS"] = ["x"]
         store["x"].attrs["units"] = "m"
@@ -698,20 +709,25 @@ def open_or_create_zarr_store(
     if "y" not in store:
         store.create_array(
             "y", data=ys.astype(np.float64),
-            chunks=(spatial_meta.height,)
+            chunks=(spatial_meta.height,),
+            dimension_names=["y"],
         )
         store["y"].attrs["_ARRAY_DIMENSIONS"] = ["y"]
         store["y"].attrs["units"] = "m"
         store["y"].attrs["long_name"] = "UTM northing (pixel centre)"
 
+    # datetime64[ns] per the interop contract (see scene_zarr for the rationale):
+    # a raw int64 axis cannot be sliced by label.
     if "time" not in store:
         store.create_array(
-            "time", data=np.empty(0, dtype="int64"),
-            chunks=(1,)
+            "time", shape=(0,), dtype="datetime64[ns]",
+            chunks=(1,), dimension_names=["time"],
         )
         store["time"].attrs["_ARRAY_DIMENSIONS"] = ["time"]
         store["time"].attrs["calendar"] = "proleptic_gregorian"
-        store["time"].attrs["units"] = "nanoseconds since 1970-01-01"
+        store["time"].attrs["long_name"] = "Composite month (UTC, month start)"
+        store["time"].attrs["standard_name"] = "time"
+        store["time"].attrs["axis"] = "T"
 
     # Compute grid_id for cross-product stacking
     crs_str = f"EPSG:{spatial_meta.crs_epsg}"
@@ -725,24 +741,39 @@ def open_or_create_zarr_store(
         version=GRID_ID_VERSION,
     )
 
-    # Root attributes (written once, or validated on subsequent opens)
+    # Root attributes (written once, or validated on subsequent opens).
+    # Contract-conforming: product_type/data_source carry the shared vocabulary,
+    # transform is a list of 6 floats, grid_name describes the grid rather than
+    # the sensor, and array_dims/time_varying make the layout self-describing.
     root_attrs = {
         "title": "HLS Monthly Composite Time Series",
-        "product_type": "monthly",
+        "product_type": HLS_PRODUCT_MONTHLY,
+        "data_source": SOURCE_HLS,
         "tile_id": tile_id,
         "crs": crs_str,
-        "transform": spatial_meta.transform_list,
+        "transform": [float(v) for v in spatial_meta.transform_list],
         "width": spatial_meta.width,
         "height": spatial_meta.height,
         "grid_id": grid_id,
-        "grid_name": f"{tile_id}_native_30m",
+        "grid_name": format_grid_name(
+            tile_id, list(spatial_meta.transform_list), crs_str
+        ),
         "grid_version": GRID_ID_VERSION,
-        "resolution_m": int(abs(spatial_meta.transform.a)),
+        "resolution": [
+            abs(float(spatial_meta.transform.a)), abs(float(spatial_meta.transform.e))
+        ],
+        "resolution_m": abs(float(spatial_meta.transform.a)),
+        "resolution_x": abs(float(spatial_meta.transform.a)),
+        "resolution_y": abs(float(spatial_meta.transform.e)),
+        "time_varying": True,
+        "array_dims": list(ZARR_DIM_ORDER),
+        "processing_level": "L2",
         "composite_method": composite_method,
         "min_valid_pixels": min_valid,
         "cloud_mask_flags": cloud_mask_flags,
         "hls_products": products,
         "hlsgrits_version": __version__,
+        "cube_contract_version": CUBE_CONTRACT_VERSION,
     }
     if not store.attrs:
         for k, v in root_attrs.items():
@@ -755,6 +786,20 @@ def open_or_create_zarr_store(
             raise ValueError(
                 f"Zarr CRS mismatch: existing={existing_crs}, new={expected_crs}"
             )
+        # Backfill contract attributes onto stores written before the contract,
+        # so an existing archive becomes resolvable without a rewrite of data.
+        for k in (
+            "product_type", "data_source", "transform", "grid_name", "resolution",
+            "resolution_x", "resolution_y", "time_varying", "array_dims",
+            "cube_contract_version",
+        ):
+            if k not in store.attrs or (
+                k == "transform" and isinstance(store.attrs.get(k), str)
+            ):
+                store.attrs[k] = root_attrs[k]
+
+    # CF grid mapping so generic readers find the CRS (idempotent).
+    add_cf_grid_mapping(store, crs_str)
 
     return store
 
@@ -770,10 +815,15 @@ def _get_existing_months(store: zarr.Group) -> set[str]:
 
     if "time" not in store or store["time"].shape[0] == 0:
         return set()
-    times_ns = store["time"][:]
+    times = store["time"][:]
+    # pd.Timestamp() handles both the contract's datetime64[ns] axis and the
+    # legacy int64-nanoseconds axis, so pre-contract stores keep resuming.
     return {
-        pd.Timestamp(int(t), unit="ns").strftime("%Y-%m")
-        for t in times_ns
+        (
+            pd.Timestamp(t) if np.issubdtype(np.asarray(t).dtype, np.datetime64)
+            else pd.Timestamp(int(t), unit="ns")
+        ).strftime("%Y-%m")
+        for t in times
     }
 
 
@@ -800,15 +850,16 @@ def write_monthly_zarr(
         data_source: (H, W) uint8 bitmask (1=L30, 2=S30, 3=both).
         chunks_yx: Chunk size for spatial dimensions. Default (1024, 1024).
     """
-    # Time value: YYYY-MM-01T00:00:00 in int64 nanoseconds since epoch
+    # Time value: YYYY-MM-01T00:00:00 UTC. Cast to the array's own dtype so both
+    # the contract's datetime64[ns] axis and a legacy int64 axis are written
+    # correctly.
     time_val = np.datetime64(f"{year_month}-01", "ns")
-    time_int = int(time_val.astype("int64"))
 
     t_idx = store["time"].shape[0]   # append index (zarr v3 compatible)
 
     # Append to time coordinate
     store["time"].resize((t_idx + 1,))
-    store["time"][t_idx] = time_int
+    store["time"][t_idx] = np.asarray(time_val).astype(store["time"].dtype)
 
     h = valid_obs.shape[0]
     w = valid_obs.shape[1]
@@ -826,21 +877,39 @@ def write_monthly_zarr(
             dtype = "float32"
 
         if var_name not in store:
-            # Create array on first slice
+            # Create array on first slice.
+            #
+            # NoData comes from the contract: NaN for float32 radiometry (0 is a
+            # legitimate reflectance value, so it must not double as "missing"),
+            # 0 for the valid_obs count and the data_source bitmask, where 0
+            # genuinely means "no valid observations" / "no contributing sensor".
+            # Every write below fills the whole (h, w) slice, so this affects only
+            # never-written regions — no composited value changes.
+            _fill = 0 if var_name in ("valid_obs", "data_source") else nodata_for(dtype)
             store.create_array(
                 var_name,
                 shape=(1, h, w),
                 chunks=chunks_t,
                 dtype=dtype,
-                fill_value=0,
+                fill_value=_fill,
+                dimension_names=list(ZARR_DIM_ORDER),
             )
-            store[var_name].attrs["_ARRAY_DIMENSIONS"] = ["time", "y", "x"]
+            store[var_name].attrs["_ARRAY_DIMENSIONS"] = list(ZARR_DIM_ORDER)
+            store[var_name].attrs["nodata"] = (
+                float(_fill) if isinstance(_fill, float) else int(_fill)
+            )
+            store[var_name].attrs["long_name"] = str(var_name)
         else:
             # Resize to accommodate new time slice
             old_t = store[var_name].shape[0]
             store[var_name].resize((old_t + 1, h, w))
 
         store[var_name][t_idx, :, :] = arr.astype(dtype)
+
+    # Keep the CF grid mapping covering any newly created band array.
+    _crs = store.attrs.get("crs")
+    if _crs:
+        add_cf_grid_mapping(store, str(_crs))
 
     logger.debug(
         "Zarr: wrote month %s at index %d (vars: %s)",
@@ -1480,11 +1549,15 @@ def build_hls_monthly_cog_and_zarr_tile(
         # Build canonical catalog record for monthly product
         catalog_record = {
             "item_id": f"{tile_id}_HLS_monthly_{year_month.replace('-', '')}",
-            "collection_id": "hls-grits-monthly",
-            "product_type": "monthly",
+            "collection_id": HLS_COLLECTIONS[HLS_PRODUCT_MONTHLY],
+            "product_type": HLS_PRODUCT_MONTHLY,
             "product_label": f"monthly_{year_month}",
+            "data_source": SOURCE_HLS,
             "tile_id": tile_id,
             "sensor": "FUSED",  # Monthly composites are fused L30+S30
+            # Spatial identity is taken from the granule's own georeferencing
+            # (spatial_meta) — the same values the Zarr store was written with —
+            # so the catalog's grid_id can never disagree with the store's.
             "crs": f"EPSG:{spatial_meta.crs_epsg}",
             "transform": spatial_meta.transform_list,
             "width": spatial_meta.width,

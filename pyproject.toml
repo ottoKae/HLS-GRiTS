@@ -71,6 +71,11 @@ dependencies = [
 network = [
     "truststore>=0.9.0",
 ]
+# STAC distribution as one geoparquet per collection (the default output of
+# `hlsgrits catalog resync`). Without it, use --stac-format json or --no-stac.
+stac = [
+    "stac-geoparquet>=0.6.0",
+]
 dev = [
     "pytest>=8.0",
     "pytest-cov",

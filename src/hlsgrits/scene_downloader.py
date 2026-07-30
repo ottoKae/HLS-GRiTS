@@ -25,6 +25,7 @@ from hlsgrits.hls_io import stream_granule_band, SpatialMeta
 from hlsgrits.hls_search import HLSGranule, search_hls_granules
 from hlsgrits.cloud_mask import make_valid_mask_from_config
 from hlsgrits.canonical_catalog import normalize_catalog_record, upsert_catalog, is_scene_complete
+from hlsgrits.cube_contract import HLS_COLLECTIONS, HLS_PRODUCT_SCENES, SOURCE_HLS
 from hlsgrits.logger_config import get_logger
 from hlsgrits.scene_catalog import (
     scene_cog_filename,
@@ -32,6 +33,60 @@ from hlsgrits.scene_catalog import (
 )
 
 logger = get_logger(__name__)
+
+
+def _record_grid(tile_id: str, geo_info: dict | None) -> tuple[str, list[float], int, int]:
+    """Resolve the spatial identity to record in a scene's catalog row.
+
+    Returns ``(crs_str, transform6, width, height)``.
+
+    Provenance matters here. The catalog's ``grid_id`` must describe the grid the
+    data was actually written on, otherwise the resolver cannot match a catalog
+    record to its Zarr store, and cross-source alignment silently works off the
+    wrong georeferencing.
+
+    Priority:
+
+    1. ``geo_info`` — the georeferencing of the granule that was just written.
+       This is the same ``transform``/``width``/``height`` the COG and the Zarr
+       store use, so it is authoritative by construction.
+    2. The authoritative HLS tile grid from the bundled tile footprints
+       (:func:`~hlsgrits.mgrs_tile_data.hls_grid_spec`).
+
+    What is deliberately *not* used any more is
+    ``tile_affine_transform(tile_id)`` with a hardcoded 3660x3660: without the
+    optional ``mgrs_grid.parquet`` LUT bundled it falls back to the ``mgrs``
+    library's 100 km grid-square corner, which for e.g. ``46SEG`` returns origin
+    ``(500000, 4209800)`` against the true HLS origin ``(499980, 4200000)`` — off
+    by ``(+20 m, +9800 m)``. Every catalog row built that way carried a
+    ``grid_id`` that did not match its own Zarr store.
+    """
+    if geo_info:
+        crs = geo_info.get("crs")
+        transform = geo_info.get("transform")
+        width = geo_info.get("width")
+        height = geo_info.get("height")
+        if crs is not None and transform is not None and width and height:
+            epsg = (
+                crs.to_epsg() if hasattr(crs, "to_epsg")
+                else int(str(crs).split(":")[-1])
+            )
+            return (
+                f"EPSG:{epsg}",
+                [float(v) for v in list(transform)[:6]],
+                int(width),
+                int(height),
+            )
+
+    from hlsgrits.mgrs_tile_data import hls_grid_spec
+
+    spec = hls_grid_spec(tile_id)
+    logger.debug(
+        "No granule georeferencing available for %s; recording the authoritative "
+        "HLS tile grid (%dx%d, origin=(%.1f, %.1f))",
+        tile_id, spec.width, spec.height, spec.origin_x, spec.origin_y,
+    )
+    return str(spec.crs), list(spec.transform), spec.width, spec.height
 
 try:
     from rio_cogeo.cog_translate import cog_translate
@@ -361,11 +416,9 @@ class SceneDownloader:
 
         # Build canonical catalog record
         try:
-            from hlsgrits.mgrs_tile_data import tile_utm_epsg, tile_affine_transform
-
-            crs_epsg = tile_utm_epsg(granule.tile_id)
-            crs_str = f"EPSG:{crs_epsg}"
-            transform = tile_affine_transform(granule.tile_id)
+            crs_str, transform, rec_width, rec_height = _record_grid(
+                granule.tile_id, geo_info
+            )
 
             # Compute file size in MB
             total_bytes = 0.0
@@ -377,15 +430,16 @@ class SceneDownloader:
 
             catalog_record = {
                 "item_id": f"{granule.tile_id}_HLS_scenes_{granule.granule_id.split('.')[-2] if '.' in granule.granule_id else 'unknown'}",
-                "collection_id": "hls-grits-scenes",
-                "product_type": "scenes",
+                "collection_id": HLS_COLLECTIONS[HLS_PRODUCT_SCENES],
+                "product_type": HLS_PRODUCT_SCENES,
                 "product_label": f"scenes_{granule.product.replace('HLS', '')}_{granule.granule_id.split('.')[-2] if '.' in granule.granule_id else 'unknown'}",
+                "data_source": SOURCE_HLS,
                 "tile_id": granule.tile_id,
                 "sensor": granule.product.replace("HLS", ""),  # L30 or S30
                 "crs": crs_str,
                 "transform": [float(v) for v in transform[:6]],
-                "width": 3660,
-                "height": 3660,
+                "width": rec_width,
+                "height": rec_height,
                 "datetime": pd.Timestamp(granule.date),
                 "start_datetime": pd.Timestamp(granule.date),
                 "end_datetime": pd.Timestamp(granule.date),

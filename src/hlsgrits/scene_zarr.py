@@ -4,33 +4,49 @@ Scene-level Zarr store module
 Creates and manages scene-level Zarr time-series that preserve individual
 observations (per-acquisition timestamps) rather than monthly composites.
 
-Zarr schema:
-    Dimensions: (time, y, x)
-    Time: int64 (nanoseconds since epoch), one entry per acquisition
-    Chunks: (1, 1024, 1024) — one scene per time chunk for random access
+Zarr schema (see :mod:`hlsgrits.cube_contract` for the authoritative definition,
+shared with S1-GRiTS):
+    Dimensions: (time, y, x) — ``ZARR_DIM_ORDER``
+    time: ``datetime64[ns]``, UTC, one entry per acquisition
+    x, y: float64 pixel centres; y descending
+    Chunks: (1, 1024, 1024) by default — one scene per time chunk, so a
+        windowed read touches only the chunks it overlaps
 
-    Data Variables (float32): B02, B03, B04, B05, B06, B07, NDVI, EVI, NDWI, NDBI, NBR
-    Data Variables (uint8): Fmask
+    Data Variables (float32): reflectance bands and spectral indices,
+        ``_FillValue = NaN``
+    Data Variables (uint8): Fmask, ``_FillValue = 255`` (HLS's own fill; note
+        that 0 is a *valid* Fmask value meaning "clear", so 0 must never be used
+        as the fill)
 
-    Per-Time Coordinate Variables (1-D, length = time):
-        sensor (VLenUTF8): "L30" or "S30"
+    Per-Time Coordinate Variables (1-D over time):
+        sensor: "L30" | "S30"
         cloud_cover (float32): CMR cloud percentage (0-100)
-        valid_pixel_pct (float32): Clear pixel percentage after Fmask
-        granule_id (VLenUTF8): Full HLS granule ID
+        valid_pixel_pct (float32): clear-pixel percentage after Fmask
+        granule_id: full HLS granule ID
 
-    Root Attributes:
-        tile_id, crs, transform, width, height, grid_id, grid_name, grid_version
-        resolution_x, resolution_y, hls_products, bands, processing_level
+    Root Attributes: tile_id, crs, transform (list of 6 floats), width, height,
+        grid_id, grid_name, grid_version, resolution, resolution_x/y,
+        product_type, data_source, time_varying, array_dims, hls_products,
+        bands, processing_level, cube_contract_version
 
-Note:
-    HLS data is NOT resampled in this module. Verification shows that HLS
-    native grid is pixel-perfect aligned with S1-GRiTS grid. S1 grid metadata
-    is computed for output standardization only.
+    A scalar ``spatial_ref`` variable carries the CF grid mapping so generic
+    readers (GDAL/QGIS/rioxarray) auto-detect the CRS.
+
+Grid handling
+    HLS data is written on its **native** grid and is never resampled here —
+    that is what keeps the numerical results of the preprocessing pipeline
+    intact. The HLS grid is *not* generally identical to the S1-GRiTS grid for
+    the same tile: S1 snaps the reprojected tile footprint to the resolution
+    lattice (typically 3661x3661) whereas HLS uses the 3660x3660 Sentinel-2 tile
+    footprint, and for about a quarter of MGRS tiles the two origins differ by
+    10 m in y — a third of a pixel. Cross-source registration is therefore an
+    explicit step handled by :mod:`hlsgrits.grid_align`, which detects the
+    mismatch instead of hiding it.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -42,10 +58,21 @@ from numcodecs import VLenUTF8
 from rasterio.transform import Affine
 
 from hlsgrits.canonical_catalog import make_grid_id, GRID_ID_VERSION
+from hlsgrits.cube_contract import (
+    CUBE_CONTRACT_VERSION,
+    HLS_PRODUCT_SCENES,
+    SOURCE_HLS,
+    ZARR_DIM_ORDER,
+    GridSpec,
+    canonical_band_order,
+    format_grid_name,
+    nodata_for,
+)
 from hlsgrits.hls_search import HLSGranule
 from hlsgrits.indices import compute_all_indices
 from hlsgrits.logger_config import get_logger
 from hlsgrits.mgrs_tile_data import tile_affine_transform, tile_utm_epsg, build_hls_native_grid
+from hlsgrits.zarr_cf import add_cf_grid_mapping
 
 logger = get_logger(__name__)
 
@@ -71,7 +98,7 @@ DEFAULT_CHUNKS = (1, 1024, 1024)  # (time, y, x)
 # Data resampling helpers
 # ---------------------------------------------------------------------------
 
-def _resample_hls_to_s1_grid(
+def _store_band_native(
     src_data: np.ndarray,
     dst_height: int,
     dst_width: int,
@@ -79,44 +106,47 @@ def _resample_hls_to_s1_grid(
     logger,
 ) -> np.ndarray:
     """
-    Pass-through HLS data (no resampling needed).
+    Return band data unchanged, on its native HLS grid.
 
-    HLS native grid is already aligned with S1 grid, so we directly
-    return the input array. Function signature retained for compatibility.
+    HLS bands are stored exactly as the preprocessing pipeline produced them: no
+    resampling, no reprojection, no interpolation. Preserving the values bit-for-
+    bit is a requirement, and it is also the only honest option — the HLS grid
+    and the S1-GRiTS grid for the same tile are *not* generally identical (see
+    the module docstring and :mod:`hlsgrits.grid_align`), so any resampling here
+    would silently bake a registration decision into the archive.
+
+    Cross-source registration happens at read time instead, as an explicit
+    integer-pixel crop with a declared policy.
 
     Args:
-        src_data: Source array in HLS native grid
-        dst_height: Expected height (unused, kept for compatibility)
-        dst_width: Expected width (unused, kept for compatibility)
-        tile_id: MGRS tile ID (used for validation)
-        logger: Logger instance
+        src_data: The band array on the HLS native grid.
+        dst_height: Store height, used only to verify the write will fit.
+        dst_width: Store width, used only to verify the write will fit.
+        tile_id: MGRS tile ID, for diagnostics.
+        logger: Logger instance.
 
     Returns:
-        Original source array (no resampling applied)
+        ``src_data`` unchanged.
 
-    Note:
-        This function previously performed bilinear resampling from HLS to
-        S1 grid. After verification that HLS and S1 grids are identical,
-        resampling was removed. This improves:
-        - Performance: ~30-50% faster processing
-        - Precision: No interpolation artifacts
-        - Memory: No intermediate array allocation
+    Raises:
+        ValueError: When the array does not match the store's grid. Silently
+            writing a mis-shaped band would corrupt the cube, so this is fatal
+            rather than a warning.
     """
-    # Validation: verify dimensions match expected S1 grid
     if src_data.shape != (dst_height, dst_width):
-        logger.warning(
-            "Source data shape %s does not match S1 grid (%d, %d) for tile %s. "
-            "This should not happen if grids are truly aligned.",
-            src_data.shape, dst_height, dst_width, tile_id
+        raise ValueError(
+            f"band shape {src_data.shape} does not match the Zarr grid "
+            f"({dst_height}, {dst_width}) for tile {tile_id}. The store's grid is "
+            f"locked at creation; a mismatch means this granule was produced on a "
+            f"different grid. Nothing is resampled here — resolve the grid "
+            f"difference upstream or write to a separate store."
         )
-
-    logger.debug(
-        "Pass-through band for %s: %dx%d (HLS grid matches S1, no resampling)",
-        tile_id, src_data.shape[0], src_data.shape[1]
-    )
-
-    # Direct pass-through (no resampling)
     return src_data
+
+
+# Backwards-compatible alias: the old name claimed a resampling that never
+# happened. Kept so external callers do not break.
+_resample_hls_to_s1_grid = _store_band_native
 
 
 def _validate_grid_alignment(
@@ -125,80 +155,89 @@ def _validate_grid_alignment(
     logger,
 ) -> None:
     """
-    Validate that Zarr grid matches S1 reference grid.
+    Check the written grid against the authoritative HLS tile grid, and report
+    how it relates to the grid S1-GRiTS would build for the same tile.
 
-    Compares the grid coordinates and dimensions written to the Zarr store
-    against the authoritative S1-aligned grid for this tile. This ensures
-    that HLS and S1 outputs are pixel-perfect aligned.
+    Two independent checks, both metadata-only:
 
-    Args:
-        zarr_store: Open zarr.Group to validate
-        tile_id: MGRS tile ID
-        logger: Logger instance
+    1. **Self-consistency.** The store's coordinates must match the authoritative
+       HLS grid derived from the bundled tile footprints
+       (:func:`~hlsgrits.mgrs_tile_data.hls_grid_spec`). A mismatch here means
+       the granule's georeferencing disagrees with the tile definition and is
+       logged as an error — it would make the catalog's ``grid_id`` wrong.
+    2. **Cross-source relationship.** The store's grid is compared against the
+       predicted S1-GRiTS grid. The two are expected to *differ in extent*, so a
+       difference is not an error; what matters is whether they are on a common
+       pixel lattice, i.e. whether an exact integer-pixel crop can register them.
+       This is reported so the mismatch is visible at write time rather than
+       discovered by a failed multimodal query later.
 
-    Raises:
-        ValueError: If grid alignment check fails
+    No tolerance fudging: a sub-pixel offset is reported as exactly that, not
+    waved through by a half-pixel threshold.
     """
     try:
-        from hlsgrits.mgrs_tile_data import build_hls_native_grid
-    except ImportError as e:
+        from hlsgrits.grid_align import compare_grids
+        from hlsgrits.mgrs_tile_data import hls_grid_spec, s1_reference_grid_spec
+    except ImportError as e:  # pragma: no cover - optional dependency path
         logger.warning("Cannot validate grid alignment: %s", e)
         return
 
     try:
-        # Get HLS native reference grid
-        ref_transform, ref_width, ref_height, ref_xs, ref_ys, ref_crs = \
-            build_hls_native_grid(tile_id, target_res=30.0)
+        written = GridSpec.from_zarr_attrs(dict(zarr_store.attrs), tile_id=tile_id)
+    except Exception as e:
+        logger.warning("Cannot read grid from Zarr attrs for %s: %s", tile_id, e)
+        return
 
-        # Get written grid from Zarr
-        written_xs = zarr_store["x"][:]
-        written_ys = zarr_store["y"][:]
-        written_crs = zarr_store.attrs.get("crs")
-        written_width = zarr_store.attrs.get("width")
-        written_height = zarr_store.attrs.get("height")
-
-        # Compare CRS
-        if written_crs != ref_crs:
-            logger.warning(
-                "CRS mismatch for %s: written=%s, reference=%s",
-                tile_id, written_crs, ref_crs
-            )
-
-        # Compare dimensions (should be 3660×3660)
-        if written_width != ref_width or written_height != ref_height:
-            logger.warning(
-                "Dimension mismatch for %s: written=%dx%d, reference=%dx%d (expected 3660×3660)",
-                tile_id, written_width, written_height, ref_width, ref_height
-            )
-
-        # Compare origin (first coordinate)
-        dx_origin = abs(written_xs[0] - ref_xs[0]) if len(written_xs) > 0 and len(ref_xs) > 0 else float('inf')
-        dy_origin = abs(written_ys[0] - ref_ys[0]) if len(written_ys) > 0 and len(ref_ys) > 0 else float('inf')
-
-        # Compare end (last coordinate)
-        dx_end = abs(written_xs[-1] - ref_xs[-1]) if len(written_xs) > 0 and len(ref_xs) > 0 else float('inf')
-        dy_end = abs(written_ys[-1] - ref_ys[-1]) if len(written_ys) > 0 and len(ref_ys) > 0 else float('inf')
-
-        max_offset = max(dx_origin, dy_origin, dx_end, dy_end)
-
-        # Threshold: 15m (0.5 pixels at 30m resolution)
-        OFFSET_THRESHOLD_M = 15.0
-
-        if max_offset > OFFSET_THRESHOLD_M:
-            logger.error(
-                "Grid alignment FAILED for %s: max_offset=%.2fm > %.1fm threshold. "
-                "Origin: dx=%.2fm, dy=%.2fm. End: dx=%.2fm, dy=%.2fm",
-                tile_id, max_offset, OFFSET_THRESHOLD_M,
-                dx_origin, dy_origin, dx_end, dy_end
+    # ---- 1. self-consistency against the authoritative HLS tile grid ----
+    try:
+        reference = hls_grid_spec(tile_id, target_res=written.res_x)
+    except Exception as e:
+        logger.info(
+            "No authoritative HLS grid available for %s (%s); skipping the "
+            "self-consistency check.", tile_id, e,
+        )
+    else:
+        cmp_self = compare_grids(reference, written)
+        if cmp_self.same_grid:
+            logger.info(
+                "Grid check %s: store matches the authoritative HLS tile grid "
+                "(%dx%d, origin=(%.1f, %.1f), grid_id=%s)",
+                tile_id, written.width, written.height,
+                written.origin_x, written.origin_y, written.grid_id(tile_id),
             )
         else:
-            logger.info(
-                "Grid alignment validated for %s: max_offset=%.3fm < %.1fm threshold",
-                tile_id, max_offset, OFFSET_THRESHOLD_M
+            logger.error(
+                "Grid check %s FAILED: the store's grid differs from the "
+                "authoritative HLS tile grid.\n%s",
+                tile_id, cmp_self.report(),
             )
 
+    # ---- 2. relationship to the S1-GRiTS grid ----
+    try:
+        s1_grid = s1_reference_grid_spec(tile_id, target_res=written.res_x)
     except Exception as e:
-        logger.warning("Grid alignment validation failed for %s: %s", tile_id, e)
+        logger.debug("No S1 reference grid for %s: %s", tile_id, e)
+        return
+
+    cmp_s1 = compare_grids(s1_grid, written)
+    if cmp_s1.same_grid:
+        logger.info("Grid check %s: identical to the S1-GRiTS grid.", tile_id)
+    elif cmp_s1.lattice_compatible:
+        logger.info(
+            "Grid check %s: extent differs from S1-GRiTS (%dx%d vs %dx%d) but "
+            "the grids share a pixel lattice (offset %+d col, %+d row) — "
+            "cross-source stacking is an exact integer crop.",
+            tile_id, s1_grid.width, s1_grid.height, written.width, written.height,
+            int(cmp_s1.col_offset), int(cmp_s1.row_offset),
+        )
+    else:
+        logger.warning(
+            "Grid check %s: the HLS and S1-GRiTS grids are NOT on a common "
+            "pixel lattice (residual x=%+.1f m, y=%+.1f m at %.0f m). Multimodal "
+            "queries for this tile need align_policy='snap' and will carry that "
+            "residual registration error.",
+            tile_id, cmp_s1.subpixel_x_m, cmp_s1.subpixel_y_m, written.res_x,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -274,6 +313,12 @@ def open_or_create_scenes_zarr(
             tile_id, width, height, crs_str
         )
 
+        # Record the CRS immediately: the root-attribute block below reads it
+        # back from the store, and on a fresh store it would otherwise be absent
+        # and have to be re-derived from a tile lookup that can disagree with the
+        # granule's own georeferencing.
+        store.attrs["crs"] = crs_str
+
         # HLS data is preserved in native 3660×3660 grid
         # All HLS tiles are standardized to this dimension
 
@@ -297,18 +342,27 @@ def open_or_create_scenes_zarr(
         store["y"].attrs["units"] = "m"
         store["y"].attrs["long_name"] = "UTM northing (pixel centre)"
 
-    # Initialize time dimension (empty, will append)
+    # Initialize time dimension (empty, will append).
+    #
+    # dtype is datetime64[ns] per the interop contract, matching S1-GRiTS. The
+    # previous int64-nanoseconds encoding was read back by xarray as a plain
+    # integer axis, which made label-based `.sel(time=slice(...))` — the way both
+    # the resolver and any downstream user slices time — impossible without a
+    # manual decode step. Stores already written with int64 keep working: the
+    # resolver decodes them on open, and this branch only runs for a fresh store.
     if "time" not in store:
         store.create_array(
             "time",
             shape=(0,),
-            dtype="int64",
+            dtype="datetime64[ns]",
             chunks=(1,),
+            dimension_names=["time"],
         )
         store["time"].attrs["_ARRAY_DIMENSIONS"] = ["time"]
         store["time"].attrs["calendar"] = "proleptic_gregorian"
-        store["time"].attrs["units"] = "nanoseconds since 1970-01-01T00:00:00"
         store["time"].attrs["long_name"] = "Acquisition timestamp (UTC)"
+        store["time"].attrs["standard_name"] = "time"
+        store["time"].attrs["axis"] = "T"
 
     # Initialize per-time coordinate variables (one value per time step)
     # Use shape instead of data to avoid zarr v3 data+dtype conflict
@@ -325,6 +379,7 @@ def open_or_create_scenes_zarr(
                 dtype=coord_dtype,
                 chunks=(1,),
                 fill_value=coord_fill,
+                dimension_names=["time"],
             )
             store[coord_name].attrs["_ARRAY_DIMENSIONS"] = ["time"]
 
@@ -352,39 +407,56 @@ def open_or_create_scenes_zarr(
     if crs_str is None:
         _, _, _, _, _, crs_str = build_hls_native_grid(tile_id, target_res=30.0)
 
-    # Compute grid_id with HLS native parameters
+    # Grid identity is derived from the coordinates actually on disk, and from
+    # the *observed* resolution rather than a hardcoded 30 m, so the recorded
+    # grid_id can never disagree with the stored grid.
+    _transform6 = [float(v) for v in transform[:6]]
     grid_id = make_grid_id(
         tile_id=tile_id,
         crs=crs_str,
-        transform=[float(v) for v in transform[:6]],
-        width=width,   # Fixed: 3660
-        height=height, # Fixed: 3660
-        resolution=[30.0, 30.0],
+        transform=_transform6,
+        width=width,
+        height=height,
+        resolution=[abs(res_x), abs(res_y)],
         version=GRID_ID_VERSION,
+    )
+
+    _declared_bands = canonical_band_order(
+        band_names if band_names
+        else ["B02", "B03", "B04", "B05", "B06", "B07", "Fmask"]
     )
 
     root_attrs = {
         "title": "HLS Scene-Level Time Series",
-        "product_type": "scenes",
+        # Contract values, so a merged catalog / shared resolver can tell the
+        # sources apart without heuristics.
+        "product_type": HLS_PRODUCT_SCENES,
+        "data_source": SOURCE_HLS,
         "tile_id": tile_id,
         "crs": crs_str,
-        "transform": _json.dumps([float(v) for v in transform[:6]]),
-        "width": width,   # Fixed: 3660
-        "height": height, # Fixed: 3660
+        # A list of 6 floats, matching S1-GRiTS. It used to be a JSON *string*,
+        # which every reader then had to special-case.
+        "transform": _transform6,
+        "width": width,
+        "height": height,
         "grid_id": grid_id,
-        "grid_name": f"{tile_id}_hls_native_30m",
+        # Contract grid name: it describes the grid, not the sensor, so two
+        # sources on one grid produce one name.
+        "grid_name": format_grid_name(tile_id, _transform6, crs_str),
         "grid_version": GRID_ID_VERSION,
-        "grid_mode": "s1_aligned",  # S1 alignment metadata
-        "grid_reference": "S1-GRiTS",  # S1 alignment metadata
-        "resolution_m": 30,
-        "resolution_x": 30.0,
-        "resolution_y": 30.0,
+        "resolution": [abs(res_x), abs(res_y)],
+        "resolution_m": abs(res_x),
+        "resolution_x": abs(res_x),
+        "resolution_y": abs(res_y),
+        "time_varying": True,
+        "array_dims": list(ZARR_DIM_ORDER),
         "hls_products": ["HLSL30", "HLSS30"],
-        "bands": _json.dumps(band_names if band_names else ["B02", "B03", "B04", "B05", "B06", "B07", "Fmask"]),
+        "bands": _json.dumps(_declared_bands),
         "processing_level": "L2",
         "hlsgrits_version": __version__,
-        "created": datetime.utcnow().isoformat(),
-        "last_updated": datetime.utcnow().isoformat(),
+        "cube_contract_version": CUBE_CONTRACT_VERSION,
+        "created": store.attrs.get("created") or datetime.now(timezone.utc).isoformat(),
+        "last_updated": datetime.now(timezone.utc).isoformat(),
     }
 
     for key, val in root_attrs.items():
@@ -415,11 +487,15 @@ def open_or_create_scenes_zarr(
         len(dimension_names)
     )
 
-    # Runtime validation: skip since we're using explicit spatial_meta
-    logger.info(
-        "Skipping grid alignment validation (using explicit spatial_meta "
-        "from HLS granule, coordinates guaranteed to match COG)"
-    )
+    # CF grid mapping, so generic readers (GDAL / QGIS / rioxarray) discover the
+    # CRS from a standard scalar `spatial_ref` variable instead of needing our
+    # private root `crs` attribute. Identical to what S1-GRiTS writes, and
+    # idempotent — re-applied whenever new band arrays appear.
+    add_cf_grid_mapping(store, str(crs_str))
+
+    # Grid check: verify the store against the authoritative HLS tile grid and
+    # report how it relates to the S1-GRiTS grid. Metadata only, no pixel reads.
+    _validate_grid_alignment(store, tile_id, logger)
 
     logger.info(
         "Scenes Zarr store ready: %s (tile=%s grid_id=%s, %d time steps)",
@@ -497,8 +573,10 @@ def append_scene_to_zarr(
     zarr_store["valid_pixel_pct"].resize((t_idx + 1,))
     zarr_store["granule_id"].resize((t_idx + 1,))
 
-    # Write time and coordinate values
-    zarr_store["time"][t_idx] = acq_time
+    # Write time and coordinate values. `acq_time` is int64 nanoseconds; cast it
+    # to the array's own dtype so both the contract's datetime64[ns] axis and a
+    # legacy int64 axis are written correctly.
+    zarr_store["time"][t_idx] = np.asarray(acq_time).astype(zarr_store["time"].dtype)
     # Extract sensor from product: HLSL30 -> L30, HLSS30 -> S30
     sensor = granule.product.replace("HLS", "")  # "L30" or "S30"
     zarr_store["sensor"][t_idx] = sensor
@@ -514,29 +592,62 @@ def append_scene_to_zarr(
         zarr_cfg.get("x", 1024),
     )
 
+    _created_band = False
     for band_name, data in band_data.items():
         if band_name not in zarr_store:
             dtype = data.dtype
+            # NoData comes from the contract, not from an ad-hoc rule. The old
+            # `0 for non-float` default was wrong for Fmask, where 0 means
+            # "clear": a never-written block would have read back as valid clear
+            # land. Contract fill for uint8 QA is 255, HLS's own fill value.
+            _fill = nodata_for(dtype, band_name)
             zarr_store.create_array(
                 band_name,
                 shape=(t_idx + 1, dst_height, dst_width),
                 dtype=dtype,
                 chunks=chunks,
-                fill_value=np.nan if dtype == np.float32 else 0,
+                fill_value=_fill,
+                dimension_names=list(ZARR_DIM_ORDER),
             )
-            zarr_store[band_name].attrs["_ARRAY_DIMENSIONS"] = ["time", "y", "x"]
+            zarr_store[band_name].attrs["_ARRAY_DIMENSIONS"] = list(ZARR_DIM_ORDER)
+            # Declare NoData explicitly so a reader never has to infer it.
+            #
+            # The array's own zarr `fill_value` is the machine-readable truth,
+            # exactly as in S1-GRiTS; `nodata` mirrors it in a human- and
+            # GDAL-friendly attribute. `_FillValue` is deliberately NOT written:
+            # xarray would then apply CF mask-and-scale on open, silently
+            # promoting the uint8 Fmask to float32 with 255 -> NaN, which
+            # destroys the ability to do bitwise QA work on the band. Callers get
+            # the NoData value from `cube_contract.nodata_for()` or the `nodata`
+            # attribute instead, and dtypes round-trip unchanged.
+            zarr_store[band_name].attrs["nodata"] = (
+                float(_fill) if isinstance(_fill, float) else int(_fill)
+            )
+            zarr_store[band_name].attrs["long_name"] = str(band_name)
+            _created_band = True
 
             # Update dimension_names in root attrs to include this band
             dimension_names = _json.loads(zarr_store.attrs.get("dimension_names", "{}"))
             if band_name not in dimension_names:
-                dimension_names[band_name] = ["time", "y", "x"]
+                dimension_names[band_name] = list(ZARR_DIM_ORDER)
                 zarr_store.attrs["dimension_names"] = _json.dumps(dimension_names)
 
-        # Resample data from HLS native grid (3660×3660) to S1-aligned grid
-        resampled_data = _resample_hls_to_s1_grid(
+        # Stored on the native HLS grid, values untouched (never resampled).
+        native_data = _store_band_native(
             data, dst_height, dst_width, granule.tile_id, logger
         )
-        zarr_store[band_name][t_idx, :, :] = resampled_data
+        zarr_store[band_name][t_idx, :, :] = native_data
+
+    if _created_band:
+        # Keep the CF grid mapping in sync: newly created band arrays need their
+        # `grid_mapping` attribute, and the store's declared band list must match
+        # what is actually present.
+        _crs = zarr_store.attrs.get("crs")
+        if _crs:
+            add_cf_grid_mapping(zarr_store, str(_crs))
+        from hlsgrits.cube_contract import band_data_vars as _bdv
+        zarr_store.attrs["bands"] = _json.dumps(canonical_band_order(_bdv(zarr_store)))
+    zarr_store.attrs["last_updated"] = datetime.now(timezone.utc).isoformat()
 
     logger.debug(
         "Appended scene to Zarr: t_idx=%d granule=%s sensor=%s cloud_cover=%.1f%% valid_pct=%.1f%%",

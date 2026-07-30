@@ -239,6 +239,86 @@ def cmd_catalog_validate(args) -> None:
     sys.exit(0)
 
 
+def cmd_catalog_resync(args) -> None:
+    """Rebuild catalogs and STAC from the Zarr stores on disk."""
+    from hlsgrits.catalog_resync import resync_catalog
+
+    _rule("Catalog Resync")
+    result = resync_catalog(
+        args.output_dir,
+        write_stac=not args.no_stac,
+        stac_format=args.stac_format,
+    )
+    if not result["success"]:
+        _print(f"[red]ERROR: {result['message']}[/red]")
+        sys.exit(1)
+
+    _print(f"[green]{result['message']}[/green]")
+    _print(f"  catalog:  {result['catalog_path']}")
+    _print(f"  tiles:    {result['tile_count']} ({', '.join(result['tiles'])})")
+    for cid, n in result["collection_counts"].items():
+        _print(f"  {cid}: {n} item(s)")
+
+
+def cmd_catalog_check(args) -> None:
+    """Cross-check catalog.parquet against the Zarr stores and STAC."""
+    from hlsgrits.catalog_validator import validate_catalog_integrity
+
+    _rule("Catalog Integrity")
+    result = validate_catalog_integrity(args.output_dir, strict=args.strict)
+    _print(result.report())
+    if not result.valid:
+        sys.exit(1)
+
+
+def cmd_align_check(args) -> None:
+    """Report cross-source grid alignment for one MGRS tile."""
+    import json
+
+    from hlsgrits.cube_contract import GridSpec
+    from hlsgrits.grid_align import describe_tile_alignment
+    from hlsgrits.mgrs_tile_data import hls_grid_spec, s1_reference_grid_spec
+    from hlsgrits.resolver import CubeResolver
+
+    tile = args.tile
+    _rule(f"Grid Alignment: {tile}")
+
+    def _from_root(root: str | None, fallback) -> GridSpec:
+        """Prefer a real catalog record's grid; fall back to the tile definition."""
+        if root:
+            df = CubeResolver(root).query(tile_id=tile)
+            if not df.empty:
+                return GridSpec.from_record(df.iloc[0])
+            _print(f"[yellow]WARNING: no records for {tile} under {root}[/yellow]")
+        return fallback(tile)
+
+    grids = {
+        "S1": _from_root(args.s1_dir, s1_reference_grid_spec),
+        "HLS": _from_root(args.hls_dir, hls_grid_spec),
+    }
+    report = describe_tile_alignment(grids, reference="S1")
+    report["tile_id"] = tile
+    _print(json.dumps(report, indent=2))
+
+    pair = report["pairs"].get("S1|HLS", {})
+    if pair.get("same_grid"):
+        _print("[green]Identical grids — products stack directly.[/green]")
+    elif pair.get("lattice_compatible"):
+        _print(
+            "[green]Different extents but a shared pixel lattice — cross-source "
+            "reads are an exact integer crop (align_policy='strict' works).[/green]"
+        )
+    else:
+        _print(
+            f"[yellow]WARNING: no shared pixel lattice "
+            f"(residual x={pair.get('subpixel_x_m')} m, "
+            f"y={pair.get('subpixel_y_m')} m). Multimodal queries need "
+            f"align_policy='snap' and will carry that residual registration "
+            f"error.[/yellow]"
+        )
+        sys.exit(2)
+
+
 def cmd_catalog_inspect(args) -> None:
     """Print coverage summary across all tiles."""
     import pandas as pd
@@ -770,6 +850,59 @@ Examples:
     p = cat_sub.add_parser("inspect", help="Show global coverage summary by tile")
     p.add_argument("--output-dir", required=True, help="Output root directory")
     p.set_defaults(func=cmd_catalog_inspect)
+
+    p = cat_sub.add_parser(
+        "resync",
+        help="Rebuild per-tile + global catalog.parquet and STAC from the Zarr "
+             "stores on disk (authoritative reconcile)",
+    )
+    p.add_argument("--output-dir", required=True, help="Dataset root directory")
+    p.add_argument(
+        "--no-stac", action="store_true",
+        help="Reconcile catalog.parquet only and DELETE every STAC artifact "
+             "(catalog-only datacube)",
+    )
+    p.add_argument(
+        "--stac-format", choices=("geoparquet", "json"), default="geoparquet",
+        help="STAC item serialization: one items.parquet per collection "
+             "(default) or the classic one-JSON-per-item static catalog",
+    )
+    p.set_defaults(func=cmd_catalog_resync)
+
+    p = cat_sub.add_parser(
+        "check",
+        help="Cross-check catalog.parquet against the Zarr stores and STAC "
+             "(grid identity, relative paths, dimension order, NoData)",
+    )
+    p.add_argument("--output-dir", required=True, help="Dataset root directory")
+    p.add_argument(
+        "--strict", action="store_true",
+        help="Promote warnings that indicate a real inconsistency to errors",
+    )
+    p.set_defaults(func=cmd_catalog_check)
+
+    # ── align ────────────────────────────────────────────────────────────────
+    p_align = subparsers.add_parser(
+        "align",
+        help="Inspect cross-source spatial alignment for an MGRS tile",
+    )
+    align_sub = p_align.add_subparsers(dest="align_cmd", help="Alignment operations")
+
+    p = align_sub.add_parser(
+        "check",
+        help="Report whether a tile's HLS and S1-GRiTS grids share a pixel "
+             "lattice — metadata only, no pixels read",
+    )
+    p.add_argument("--tile", required=True, help="MGRS tile ID (e.g. 49QGF)")
+    p.add_argument(
+        "--hls-dir", default=None,
+        help="HLS dataset root; when omitted the authoritative tile grid is used",
+    )
+    p.add_argument(
+        "--s1-dir", default=None,
+        help="S1-GRiTS dataset root; when omitted the predicted S1 grid is used",
+    )
+    p.set_defaults(func=cmd_align_check)
 
     # ── tile ─────────────────────────────────────────────────────────────────
     p_tile = subparsers.add_parser("tile", help="Tile-level operations")

@@ -418,6 +418,168 @@ def _enumerate_all_mgrs_tiles() -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Authoritative HLS grid (from the bundled MGRS/S2 tile footprints)
+# ---------------------------------------------------------------------------
+
+@lru_cache(maxsize=1)
+def _load_utm_footprints() -> dict[str, tuple[int, str]]:
+    """Map ``tile_id -> (utm_epsg, utm_wkt)`` from the bundled tile grid.
+
+    ``data/s1_mgrs.parquet`` carries, for every land tile, both the WGS84
+    ``geometry`` and the tile footprint already projected into its UTM zone
+    (``utm_wkt``). The UTM footprint is the authoritative HLS/Sentinel-2 tile
+    extent — 109 800 m square, origin on the 10 m lattice — so it is the correct
+    basis for the HLS output grid.
+
+    Read with pyarrow only (no geopandas): the import cost of geopandas is
+    seconds, and nothing here needs it.
+    """
+    if not _S1_MGRS_PATH.exists():
+        return {}
+    import pyarrow.parquet as pq
+
+    tbl = pq.read_table(
+        str(_S1_MGRS_PATH), columns=["mgrs_tile_id", "utm_epsg", "utm_wkt"]
+    )
+    ids = tbl.column("mgrs_tile_id").to_pylist()
+    epsgs = tbl.column("utm_epsg").to_pylist()
+    wkts = tbl.column("utm_wkt").to_pylist()
+    return {
+        str(t): (int(e), str(w))
+        for t, e, w in zip(ids, epsgs, wkts)
+        if t is not None and e is not None and w is not None
+    }
+
+
+def build_hls_authoritative_grid(
+    mgrs_tile_id: str,
+    target_res: float = HLS_PIXEL_SIZE_M,
+) -> tuple:
+    """Build the authoritative HLS grid for an MGRS tile.
+
+    Unlike :func:`build_hls_native_grid`, which derives the origin from
+    :func:`tile_affine_transform` (and therefore from the ``mgrs`` library's
+    100 km grid-square corner when the optional ``mgrs_grid.parquet`` LUT is not
+    bundled), this reads the real tile footprint from the bundled
+    ``data/s1_mgrs.parquet`` ``utm_wkt`` column. That footprint is the same one
+    HLS granules are delivered on, so the grid returned here matches the
+    coordinates inside the downloaded COGs.
+
+    The distinction matters: for tile ``46SEG`` the LUT-less fallback yields
+    origin ``(500000, 4209800)`` whereas the true HLS origin is
+    ``(499980, 4200000)`` — off by ``(+20 m, +9800 m)``. Catalog records built
+    from the fallback therefore carried a ``grid_id`` that did not match the
+    Zarr store written from the granule's own georeferencing.
+
+    Args:
+        mgrs_tile_id: MGRS tile id, e.g. ``"46SEG"``.
+        target_res: Pixel size in metres (default 30).
+
+    Returns:
+        ``(transform, width, height, x_coords, y_coords, crs)`` — the same tuple
+        shape as :func:`build_hls_native_grid` and
+        ``s1_grid_builder.build_s1_aligned_grid``.
+
+    Raises:
+        KeyError: When the tile is absent from the bundled tile grid.
+    """
+    from rasterio.transform import Affine
+    from shapely import wkt as _swkt
+
+    footprints = _load_utm_footprints()
+    entry = footprints.get(str(mgrs_tile_id).upper())
+    if entry is None:
+        raise KeyError(
+            f"MGRS tile {mgrs_tile_id!r} not found in {_S1_MGRS_PATH.name}. "
+            f"The authoritative HLS grid can only be derived for tiles present "
+            f"in the bundled tile grid ({len(footprints)} tiles)."
+        )
+    epsg, utm_wkt = entry
+    crs = f"EPSG:{epsg}"
+
+    min_x, min_y, max_x, max_y = _swkt.loads(utm_wkt).bounds
+    res = float(target_res)
+    width = int(round((max_x - min_x) / res))
+    height = int(round((max_y - min_y) / res))
+
+    transform = Affine(res, 0.0, float(min_x), 0.0, -res, float(max_y))
+    x_coords = (min_x + (np.arange(width) + 0.5) * res).astype("float64")
+    y_coords = (max_y - (np.arange(height) + 0.5) * res).astype("float64")
+    return transform, width, height, x_coords, y_coords, crs
+
+
+def hls_grid_spec(mgrs_tile_id: str, target_res: float = HLS_PIXEL_SIZE_M):
+    """The authoritative HLS grid as a :class:`~hlsgrits.cube_contract.GridSpec`."""
+    from hlsgrits.cube_contract import GridSpec
+
+    transform, width, height, _xs, _ys, crs = build_hls_authoritative_grid(
+        mgrs_tile_id, target_res=target_res
+    )
+    return GridSpec(
+        crs=crs,
+        transform=tuple(float(v) for v in list(transform)[:6]),
+        width=width,
+        height=height,
+        tile_id=str(mgrs_tile_id).upper(),
+    )
+
+
+def s1_reference_grid_spec(mgrs_tile_id: str, target_res: float = HLS_PIXEL_SIZE_M):
+    """The grid S1-GRiTS would build for this tile, as a ``GridSpec``.
+
+    Reprojects the tile's WGS84 footprint into its UTM zone and snaps the bounds
+    outwards to multiples of ``target_res`` — S1-GRiTS's
+    ``_build_grid_from_geoms`` / ``_expand_grid_to_tile_bounds`` rule.
+
+    This is a *prediction*, useful for reporting expected alignment before any
+    S1 data exists. When real S1 data is available its catalog record is
+    authoritative, because S1's grid may be a burst union larger than the tile.
+    """
+    import pyproj
+    from shapely import from_wkb
+    from shapely.ops import transform as shp_transform
+    from hlsgrits.cube_contract import GridSpec
+
+    if not _S1_MGRS_PATH.exists():
+        raise FileNotFoundError(f"tile grid not bundled: {_S1_MGRS_PATH}")
+
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    tbl = pq.read_table(
+        str(_S1_MGRS_PATH), columns=["mgrs_tile_id", "utm_epsg", "geometry"]
+    )
+    tid = str(mgrs_tile_id).upper()
+    mask = pc.equal(tbl.column("mgrs_tile_id"), tid)
+    sub = tbl.filter(mask)
+    if sub.num_rows == 0:
+        raise KeyError(f"MGRS tile {mgrs_tile_id!r} not found in {_S1_MGRS_PATH.name}")
+
+    epsg = int(sub.column("utm_epsg")[0].as_py())
+    geom = from_wkb(sub.column("geometry")[0].as_py())
+    crs = f"EPSG:{epsg}"
+
+    proj = pyproj.Transformer.from_crs(
+        pyproj.CRS.from_epsg(4326), pyproj.CRS.from_user_input(crs), always_xy=True
+    ).transform
+    min_x, min_y, max_x, max_y = shp_transform(proj, geom).bounds
+
+    res = float(target_res)
+    min_x = float(np.floor(min_x / res) * res)
+    min_y = float(np.floor(min_y / res) * res)
+    max_x = float(np.ceil(max_x / res) * res)
+    max_y = float(np.ceil(max_y / res) * res)
+
+    return GridSpec(
+        crs=crs,
+        transform=(res, 0.0, min_x, 0.0, -res, max_y),
+        width=int(round((max_x - min_x) / res)),
+        height=int(round((max_y - min_y) / res)),
+        tile_id=tid,
+    )
+
+
+# ---------------------------------------------------------------------------
 # HLS Native Grid (3660×3660) - No S1 Alignment
 # ---------------------------------------------------------------------------
 
