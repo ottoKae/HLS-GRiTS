@@ -336,6 +336,8 @@ Monthly processing currently uses the S1-style grid calculation retained in this
 
 ## Development and validation
 
+See [contribution and publication boundaries](CONTRIBUTING.md) before sharing code, configuration, or diagnostic output.
+
 ```bash
 python -m pip install -e ".[dev]"
 python -m pytest tests --basetemp .test-tmp/local -p no:cacheprovider

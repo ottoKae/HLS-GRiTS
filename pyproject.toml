@@ -99,7 +99,7 @@ packages = ["src/hlsgrits"]
 only-include = [
     "src/hlsgrits", "configs", "tests",
     "docs/cli_reference.md", "docs/provenance.md",
-    "README.md", "README.zh-CN.md", "assets/logo.svg",
+    "README.md", "README.zh-CN.md", "CONTRIBUTING.md", "assets/logo.svg",
     "LICENSE", "CHANGELOG.md", "pyproject.toml",
 ]
 

@@ -184,7 +184,34 @@ logs/
 
 # Local config / secrets
 .env.local
+.env.*
+!.env.example
+.netrc
+_netrc
+.urs_cookies
+.aws/
+.ssh/
+*.pem
+*.key
 *.local
+/configs/local/
+/configs/*.local.*
+
+# Agent state and internal working documents
+.claude/
+.codex/
+.agents/
+/AGENTS.md
+/CLAUDE.md
+/docs/_work/
+/docs/_private/
+/docs/_archive/
+/archive/
+/archives/
+/tooling/diagnostics/
+/IMPLEMENTATION*.md
+/FINAL_IMPLEMENTATION*.md
+/PHASE*.md
 
 # OS
 .DS_Store
@@ -193,6 +220,7 @@ desktop.ini
 
 # Project output data
 output/
+analysis_results/
 data/
 
 # Track bundled package data assets explicitly

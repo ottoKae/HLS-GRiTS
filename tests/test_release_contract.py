@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 
 import numpy as np
 import pytest
@@ -49,6 +50,31 @@ def test_documented_configs_exist():
         assert filenames
         for filename in filenames:
             assert (ROOT / "configs" / filename).is_file(), (path.name, filename)
+
+
+def test_public_package_contacts():
+    metadata = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    for contact in metadata["authors"] + metadata["maintainers"]:
+        assert "email" not in contact or contact["email"].endswith("@users.noreply.github.com")
+
+
+@pytest.mark.skipif(not (ROOT / ".git").exists(), reason="requires a Git checkout")
+def test_publication_ignore_boundary():
+    private = [
+        ".env.production", ".netrc", "_netrc", ".urs_cookies", "private.key",
+        "configs/local/run.yaml", "configs/run.local.yaml", ".claude/settings.json",
+        ".codex/session.json", "docs/_work/audit.md", "archive/report.md",
+        "IMPLEMENTATION_SUMMARY.md", "logs/run.log", "dist/package.whl",
+    ]
+    public = [
+        "README.md", "README.zh-CN.md", "CONTRIBUTING.md", "docs/provenance.md",
+        "configs/hlsgrits_config_example_tiles.yaml", "src/hlsgrits/data/s1_mgrs.parquet",
+    ]
+    result = subprocess.run(
+        ["git", "check-ignore", "--no-index", "--stdin", "-z"], cwd=ROOT,
+        input=("\0".join(private + public) + "\0").encode(), capture_output=True, check=True,
+    )
+    assert set(result.stdout.decode().rstrip("\0").split("\0")) == set(private)
 
 
 def test_stac_software_version():

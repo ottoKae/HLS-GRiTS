@@ -448,6 +448,8 @@ HLS-GRiTS 独立安装和维护，不需要安装 [S1-GRiTS](https://github.com/
 
 ## 开发与验证
 
+提交代码、配置或诊断结果前，请阅读[贡献与公开边界](CONTRIBUTING.md)。
+
 ```bash
 python -m pip install -e ".[dev]"
 python -m pytest tests --basetemp .test-tmp/local -p no:cacheprovider

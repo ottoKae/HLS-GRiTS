@@ -360,9 +360,9 @@ With the standard example configuration, each monthly COG contains 13 bands in t
 
 | Band # | Name | Description |
 |--------|------|-------------|
-| 1 | B02 | Blue reflectance [0–1] |
-| 2 | B03 | Green reflectance [0–1] |
-| 3 | B04 | Red reflectance [0–1] |
+| 1 | B02 | Blue reflectance |
+| 2 | B03 | Green reflectance |
+| 3 | B04 | Red reflectance |
 | 4 | B05 | NIR (B8A for S30, B05 for L30) |
 | 5 | B06 | SWIR-1 (B11 / B06) |
 | 6 | B07 | SWIR-2 (B12 / B07) |
@@ -371,8 +371,12 @@ With the standard example configuration, each monthly COG contains 13 bands in t
 | 9 | NDWI | Normalized Difference Water Index |
 | 10 | NDBI | Normalized Difference Built-up Index |
 | 11 | NBR | Normalized Burn Ratio |
-| 12 | valid_obs | Number of clear observations composited (uint8) |
-| 13 | data_source | Bitmask: 1=L30, 2=S30, 3=both (uint8) |
+| 12 | valid_obs | Number of clear observations composited |
+| 13 | data_source | Bitmask: 1=L30, 2=S30, 3=both |
+
+All bands in the multiband COG use `float32`. In Zarr, `valid_obs` and
+`data_source` use `uint8`. Reflectance scaling multiplies raw values by 0.0001
+without clipping them to [0, 1].
 
 ---
 
