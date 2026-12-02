@@ -2,9 +2,9 @@
   <img src="assets/logo.svg" width="224" height="189" alt="HLS-GRiTS: stacked optical tiles and a harmonized grid">
 </p>
 <p align="center">
-  <em>Turn Landsat and Sentinel-2 HLS observations into optical time series.</em>
+  <em>An HLS spatiotemporal data cube ready for direct agentic access.</em>
   <br>
-  <em>Scene downloads · Monthly composites · MGRS tile archives</em>
+  <em>30 m MGRS tiles with scene and monthly time series in COG and Zarr.</em>
 </p>
 <p align="center"><strong>English</strong> | <a href="README.zh-CN.md" lang="zh-CN">简体中文</a></p>
 <p align="center">

@@ -2,9 +2,9 @@
   <img src="assets/logo.svg" width="224" height="189" alt="HLS-GRiTS：叠放的光学瓦片与协调统一的网格">
 </p>
 <p align="center">
-  <em>将 Landsat 与 Sentinel-2 的 HLS 观测整理为光学时序数据。</em>
+  <em>可供智能体直接访问的 HLS 时空数据立方体。</em>
   <br>
-  <em>逐景下载 · 月度合成 · MGRS 瓦片归档</em>
+  <em>30 m MGRS 瓦片，COG 与 Zarr 格式的逐景及月度时序。</em>
 </p>
 <p align="center"><a href="README.md" lang="en">English</a> | <strong>简体中文</strong></p>
 <p align="center">
