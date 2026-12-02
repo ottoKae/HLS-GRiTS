@@ -1,7 +1,6 @@
 <p align="center">
-  <img src="assets/logo.svg" width="180" height="180" alt="HLS-GRiTS logo: two sensor orbits and an optical tile grid">
+  <img src="assets/logo.svg" width="224" height="189" alt="HLS-GRiTS: stacked optical tiles and a harmonized grid">
 </p>
-<h1 align="center">HLS-GRiTS</h1>
 <p align="center">
   <em>Turn Landsat and Sentinel-2 HLS observations into optical time series.</em>
   <br>
@@ -44,7 +43,7 @@ The project installs and runs independently. The Python distribution is `hls-gri
 | **COG** | Cloud Optimized GeoTIFF | Raster inspection and GIS visualization |
 | **Zarr** | Chunked multidimensional array storage | Reading time and spatial subsets |
 
-The logo uses orange for Landsat and teal for Sentinel-2; the grid represents the tile archive.
+The stacked tiles represent harmonized Landsat and Sentinel-2 observations; the common grid represents the tile-based time-series archive. The orange orbit and TS identify the GRiTS series.
 
 **Choose a starting point:** [Install and run](#quick-start) · [Band mapping](#band-mapping) · [Outputs](#output-products) · [Configuration](#configuration) · [CLI](#cli-reference) · [Grid compatibility](#relationship-to-s1-grits)
 

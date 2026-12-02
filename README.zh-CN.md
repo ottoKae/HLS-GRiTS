@@ -1,7 +1,6 @@
 <p align="center">
-  <img src="assets/logo.svg" width="180" height="180" alt="HLS-GRiTS 标志：双传感器轨道与光学瓦片网格">
+  <img src="assets/logo.svg" width="224" height="189" alt="HLS-GRiTS：叠放的光学瓦片与协调统一的网格">
 </p>
-<h1 align="center">HLS-GRiTS</h1>
 <p align="center">
   <em>将 Landsat 与 Sentinel-2 的 HLS 观测整理为光学时序数据。</em>
   <br>
@@ -44,7 +43,7 @@
 | **COG** | Cloud Optimized GeoTIFF | 栅格检查与 GIS 可视化 |
 | **Zarr** | 分块多维数组存储 | 按时间和空间读取序列 |
 
-标志中的橙色与青色轨道分别表示 Landsat 和 Sentinel-2，方格表示瓦片归档。
+标志中的叠放瓦片表示协调后的 Landsat 与 Sentinel-2 观测，统一网格表示按瓦片组织的时序归档；橙色轨道与 TS 是 GRiTS 系列标识。
 
 **从哪里开始：** [安装与运行](#快速开始) · [波段映射](#波段映射) · [输出产品](#输出产品) · [配置](#配置文件详解) · [CLI](#cli-命令参考) · [网格兼容性](#与-s1-grits-的关系)
 
