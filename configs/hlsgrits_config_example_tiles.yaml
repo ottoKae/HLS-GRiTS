@@ -1,0 +1,45 @@
+# HLS-GRiTS monthly composites or standard-band scene downloads.
+# hlsgrits process --config configs/hlsgrits_config_example_tiles.yaml
+roi:
+  manual_mgrs_tiles: ["46SEG"]
+  # To use a polygon instead, remove manual_mgrs_tiles and set wkt (EPSG:4326).
+  # wkt: "POLYGON((100.0 13.0,101.2 13.0,101.2 14.1,100.0 14.1,100.0 13.0))"
+  search_cloud_cover_max: 80
+
+time:
+  years: [2024]
+  months: [6]
+
+output:
+  base_dir: "./output"
+  formats:
+    cog: true
+    zarr: true
+  zarr_chunks: {time: 1, y: 1024, x: 1024}
+
+processing:
+  products: [HLSL30, HLSS30]
+  spectral_bands: [B02, B03, B04, B05, B06, B07]
+  indices: [NDVI, EVI, NDWI, NDBI, NBR]
+  composite_method: "median"
+  min_valid_pixels: 3
+  apply_scale_factor: true
+  fmask_mode: "bitfield"
+  fmask_reject_bits: [1, 2, 3]  # Cloud, adjacent to cloud, cloud shadow.
+  zarr_time_fix: {enabled: true, create_backup: true}
+
+scenes:
+  bands: [B02, B03, B04, B05, B06, B07]
+  include_fmask: true
+  min_valid_pixels_pct: 10
+  output_format: "cog"
+  band_packing: "multiband"
+  zarr_scenes: {enabled: true}
+
+parallel: {enabled: false, max_workers: 1}
+memory: {max_memory_gb: "auto", batch_strategy: "auto"}
+network: {proxy: null, ssl_verify: true, download_method: "https"}
+logging:
+  file_level: "DEBUG"
+  console_level: "WARNING"
+  log_file: "./logs/hlsgrits_{timestamp}.log"

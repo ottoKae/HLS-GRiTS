@@ -1,9 +1,13 @@
-# HLS-GRiTS-core CLI Reference
+# HLS-GRiTS CLI Reference
 
-HLS-GRiTS-core provides the `hlsgrits` command with the following subcommands:
+HLS-GRiTS provides the `hlsgrits` command with the following subcommands:
 
 ```
 hlsgrits process         Run the full HLS processing workflow
+hlsgrits process_scenes  Download scenes with standard band names
+hlsgrits process_scenes_8bands Download scenes with eight physical band names
+hlsgrits scenes search  Search available scenes without downloading
+hlsgrits scenes catalog Inspect a tile's scene catalog
 hlsgrits catalog rebuild Rebuild catalog.parquet from COG files on disk
 hlsgrits catalog validate Validate catalog integrity (schema + file existence)
 hlsgrits catalog inspect  Show global coverage summary by tile
@@ -20,6 +24,12 @@ hlsgrits mosaic           Create multi-tile mosaic VRT or COG for a given month
 ```bash
 pip install -e .
 ```
+
+The distribution is `hls-grits`; the Python import and command are `hlsgrits`.
+For migration, uninstall `hls-grits-core` first and reinstall from the new
+`HLS-GRiTS` checkout. `mosaic` also requires `gdalwarp`, `gdalbuildvrt` and
+`gdal_translate` on PATH; installing the Python package alone does not supply
+those system commands.
 
 ### 2. NASA Earthdata credentials
 
@@ -43,13 +53,11 @@ export EARTHDATA_PASSWORD=your_password
 machine urs.earthdata.nasa.gov login your_username password your_password
 ```
 
-### 3. Build MGRS grid LUT (required for WKT-mode ROI)
+### 3. Bundled MGRS index
 
-Only needed once after installation. Skip this step if you use `manual_mgrs_tiles` in the config.
-
-```bash
-python -c "from hlsgrits.mgrs_tile_data import build_mgrs_lut; build_mgrs_lut()"
-```
+WKT queries use the bundled `s1_mgrs.parquet` polygons without a setup command.
+The optional legacy `mgrs_grid.parquet` LUT is a different asset. See
+[provenance.md](provenance.md) for the data snapshot and grid limitations.
 
 ---
 
@@ -71,13 +79,9 @@ hlsgrits process --config <path/to/config.yaml>
 
 ```bash
 # Minimal run
-hlsgrits process --config configs/hlsgrits_config_PNG.yaml
-
-# Using a WKT-based config
-hlsgrits process --config configs/hlsgrits_config_example_wkt.yaml
-
-# Using an explicit tile list config
 hlsgrits process --config configs/hlsgrits_config_example_tiles.yaml
+
+# For a polygon, replace roi.manual_mgrs_tiles with roi.wkt in this config.
 ```
 
 **Output structure created automatically**
@@ -92,6 +96,28 @@ logs/
 ```
 
 ---
+
+## Scene downloads and discovery
+
+```bash
+# B02–B07 names, using the standard configuration
+hlsgrits process_scenes --config configs/hlsgrits_config_example_tiles.yaml
+
+# Coastal/Blue/Green/Red/NIR/SWIR1/SWIR2/Cirrus names
+hlsgrits process_scenes_8bands --config configs/hlsgrits_config_8bands_tiles.yaml
+
+# Metadata search only; Earthdata network access is required
+hlsgrits scenes search --config configs/hlsgrits_config_example_tiles.yaml \
+  --tile 46SEG --start 2024-06-01 --end 2024-06-30 --max-cloud 80
+
+# Inspect downloaded scenes
+hlsgrits scenes catalog --tile 46SEG --output-dir ./output/8bands
+```
+
+Both download commands accept `--config`. Scene Zarr output is controlled by
+`scenes.zarr_scenes.enabled`. The eight-band config is for
+`process_scenes_8bands`; use the standard config for `process` monthly composites.
+Output paths are relative to the directory where the command runs.
 
 ## `hlsgrits catalog rebuild`
 
@@ -154,8 +180,8 @@ Date range:     2017-06 to 2026-06
 
   Coverage by Tile
   Tile     Months   First     Last      Size (GB)
-  56LNL         3   2017-06   2026-06       0.42
-  56LNM         3   2017-06   2026-06       0.41
+  46SEG         3   2017-06   2026-06       0.42
+  46SFG         3   2017-06   2026-06       0.41
   ...
 ```
 
@@ -173,7 +199,7 @@ hlsgrits tile inspect --tile <TILE_ID> --output-dir <base_dir> [--month <YYYY-MM
 
 | Argument | Required | Description |
 |----------|----------|-------------|
-| `--tile` | Yes | MGRS tile ID, e.g. `56LNL` |
+| `--tile` | Yes | MGRS tile ID, e.g. `46SEG` |
 | `--output-dir` | Yes | Root output directory |
 | `--month` | No | Inspect a specific month (format: `YYYY-MM`) |
 
@@ -182,14 +208,14 @@ hlsgrits tile inspect --tile <TILE_ID> --output-dir <base_dir> [--month <YYYY-MM
 ```bash
 # List all processed months for a tile
 hlsgrits tile inspect \
-  --tile 56LNL \
+  --tile 46SEG \
   --output-dir ./output
 
 # Inspect a specific month
 hlsgrits tile inspect \
-  --tile 56LNL \
+  --tile 46SEG \
   --output-dir ./output \
-  --month 2021-06
+  --month 2024-06
 ```
 
 ---
@@ -221,21 +247,21 @@ hlsgrits mosaic \
 | `--format` | No | `VRT` | Output format: `VRT` (fast, virtual) or `COG` (self-contained GeoTIFF) |
 | `--crs` | No | `EPSG:4326` | Target CRS for reprojection (must be `EPSG:<number>` format) |
 | `--keep-utm` | No | false | Skip reprojection; keep original UTM CRS of each tile |
-| `--mgrs-prefix` | No | — | Filter tiles by MGRS prefix, e.g. `56L` to include only zone-56L tiles |
+| `--mgrs-prefix` | No | — | Filter tiles by MGRS prefix, e.g. `46S` to include only zone-46S tiles |
 
 **Examples**
 
 ```bash
-# Create a VRT mosaic for June 2021, reprojected to WGS84 (default)
+# Create a VRT mosaic for June 2024, reprojected to WGS84 (default)
 hlsgrits mosaic \
-  --month 2021-06 \
+  --month 2024-06 \
   --band NDVI \
   --output-dir ./output \
   --output analysis_results/mosaic
 
 # Create a COG mosaic
 hlsgrits mosaic \
-  --month 2021-06 \
+  --month 2024-06 \
   --band B04 \
   --output-dir ./output \
   --format COG \
@@ -243,17 +269,17 @@ hlsgrits mosaic \
 
 # Keep tiles in their native UTM projections (no reprojection)
 hlsgrits mosaic \
-  --month 2021-06 \
+  --month 2024-06 \
   --band NDVI \
   --output-dir ./output \
   --keep-utm
 
 # Filter to a specific MGRS zone prefix
 hlsgrits mosaic \
-  --month 2021-06 \
+  --month 2024-06 \
   --band NDVI \
   --output-dir ./output \
-  --mgrs-prefix 56L
+  --mgrs-prefix 46S
 ```
 
 ---
@@ -262,7 +288,7 @@ hlsgrits mosaic \
 
 ```bash
 # Step 1 — process
-hlsgrits process --config configs/hlsgrits_config_PNG.yaml
+hlsgrits process --config configs/hlsgrits_config_example_tiles.yaml
 
 # Step 2 — build index
 hlsgrits catalog rebuild  --output-dir ./output
@@ -275,12 +301,12 @@ hlsgrits catalog inspect  --output-dir ./output
 
 # Step 5 — inspect one tile
 hlsgrits tile inspect \
-  --tile 56LNL \
+  --tile 46SEG \
   --output-dir ./output
 
 # Step 6 — mosaic for analysis
 hlsgrits mosaic \
-  --month 2021-06 \
+  --month 2024-06 \
   --band NDVI \
   --output-dir ./output \
   --format COG
@@ -290,20 +316,18 @@ hlsgrits mosaic \
 
 ## Config File Quick Reference
 
-Three example configs are provided under `configs/`:
+Two example configs are provided under `configs/`:
 
 | File | ROI mode | Time mode | Use case |
 |------|----------|-----------|----------|
-| `hlsgrits_config_PNG.yaml` | WKT — East New Britain | years + months | PNG case study |
-| `hlsgrits_config_example_wkt.yaml` | WKT — Beijing area | years | WKT auto-detect demo |
-| `hlsgrits_config_example_tiles.yaml` | manual tile list | years + months | Fast startup demo |
-| `hlsgrits_config_base_cn.yaml` | WKT — Beijing area | years + months | Full reference (Chinese annotations) |
+| `hlsgrits_config_example_tiles.yaml` | manual tiles; WKT alternative documented | years + months | Monthly composites / standard-band scenes |
+| `hlsgrits_config_8bands_tiles.yaml` | manual tiles | years + months | Eight-band scenes |
 
 Key config sections:
 
 ```yaml
 roi:
-  wkt: "POLYGON(...)"          # or: manual_mgrs_tiles: ["56LNL", ...]
+  manual_mgrs_tiles: ["46SEG"] # or a valid EPSG:4326 polygon in roi.wkt
   search_cloud_cover_max: 70   # CMR pre-filter (0-100)
 
 time:
@@ -318,7 +342,8 @@ output:
 
 processing:
   composite_method: "median"   # median | mean | max_ndvi
-  cloud_mask_flags: [0, 1]     # 0=clear, 1=water
+  fmask_mode: "bitfield"
+  fmask_reject_bits: [1, 2, 3] # reject cloud, adjacent cloud and shadow
   spectral_bands: [B02, B03, B04, B05, B06, B07]
   indices: [NDVI, EVI, NDWI, NDBI, NBR]
 
@@ -331,7 +356,7 @@ parallel:
 
 ## Output COG Band Order
 
-Each monthly COG contains 13 bands in the following order:
+With the standard example configuration, each monthly COG contains 13 bands in the following order:
 
 | Band # | Name | Description |
 |--------|------|-------------|
@@ -369,7 +394,7 @@ Open with xarray:
 
 ```python
 import xarray as xr
-ds = xr.open_zarr("./output/HLS_monthly.zarr")
+ds = xr.open_zarr("./output/46SEG/zarr/HLS_monthly.zarr")
 print(ds)
-ndvi_jun2021 = ds["NDVI"].sel(time="2021-06-01")
+ndvi_jun2024 = ds["NDVI"].sel(time="2024-06-01")
 ```

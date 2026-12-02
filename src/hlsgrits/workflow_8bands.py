@@ -1,11 +1,11 @@
 """
 Core workflow orchestration module
 
-Integrates all HLS-GRiTS-core modules to implement the complete pipeline:
+Integrates all HLS-GRiTS modules to implement the complete pipeline:
     Config → MGRS tiles → Time ranges → Monthly compositing → Zarr/COG output
 
 Tile-level parallelism uses ProcessPoolExecutor (one process per MGRS tile),
-matching the S1-GRiTS-core architecture for operator consistency.
+matching the S1-GRiTS architecture for operator consistency.
 """
 
 from __future__ import annotations

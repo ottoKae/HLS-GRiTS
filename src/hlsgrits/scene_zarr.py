@@ -23,9 +23,9 @@ Zarr schema:
         resolution_x, resolution_y, hls_products, bands, processing_level
 
 Note:
-    HLS data is NOT resampled in this module. Verification shows that HLS
-    native grid is pixel-perfect aligned with S1-GRiTS grid. S1 grid metadata
-    is computed for output standardization only.
+    This module does not resample HLS arrays. Validate actual product grids
+    before combining them with S1 or monthly outputs; a shared MGRS ID does
+    not establish pixel alignment.
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ def _resample_hls_to_s1_grid(
     """
     Pass-through HLS data (no resampling needed).
 
-    HLS native grid is already aligned with S1 grid, so we directly
+    This compatibility helper performs no reprojection; it directly
     return the input array. Function signature retained for compatibility.
 
     Args:
@@ -111,7 +111,7 @@ def _resample_hls_to_s1_grid(
         )
 
     logger.debug(
-        "Pass-through band for %s: %dx%d (HLS grid matches S1, no resampling)",
+        "Pass-through band for %s: %dx%d (no resampling performed)",
         tile_id, src_data.shape[0], src_data.shape[1]
     )
 
@@ -125,11 +125,11 @@ def _validate_grid_alignment(
     logger,
 ) -> None:
     """
-    Validate that Zarr grid matches S1 reference grid.
+    Compare the Zarr grid with this package's HLS-native grid calculation.
 
     Compares the grid coordinates and dimensions written to the Zarr store
-    against the authoritative S1-aligned grid for this tile. This ensures
-    that HLS and S1 outputs are pixel-perfect aligned.
+    against the HLS-native reference for this tile. This does not validate
+    alignment with another sensor's product.
 
     Args:
         zarr_store: Open zarr.Group to validate

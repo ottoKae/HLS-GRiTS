@@ -1,11 +1,7 @@
-"""
-S1-GRiTS MGRS utilities for HLS alignment.
+"""Bundled footprint lookup retained from S1-GRiTS asf_output_writing.py.
 
-Copied from S1-GRiTS-core/src/s1grits/asf_output_writing.py on 2026-06-10.
-Source: S1-GRiTS-core commit [to be filled]
-
-DO NOT modify unless S1-GRiTS-core is also updated.
-This file is maintained in sync with S1-GRiTS-core to ensure pixel-perfect alignment.
+Preserved import: HLS-GRiTS commit 38c2f6ab5e9ed6803d01aa76642e7a67c2921cfa.
+Maintained independently here; see docs/provenance.md for the asset snapshot.
 """
 
 from pathlib import Path
@@ -20,7 +16,7 @@ def _get_mgrs_data_path() -> Path:
         raise FileNotFoundError(
             f"S1 MGRS parquet not found: {_MGRS_PARQUET}\n"
             f"Expected location: {_MGRS_PARQUET.resolve()}\n"
-            f"Please ensure s1_mgrs.parquet was copied from S1-GRiTS-core."
+            f"Reinstall hls-grits to restore its bundled grid asset."
         )
     return _MGRS_PARQUET
 
@@ -29,7 +25,7 @@ def _get_mgrs_tile_geometry_wkt(mgrs_tile_id: str) -> str:
     """
     Get WKT geometry for an MGRS tile.
 
-    Replicates S1-GRiTS-core's _get_mgrs_tile_geometry_wkt() function
+    Replicates S1-GRiTS's _get_mgrs_tile_geometry_wkt() function
     to ensure identical grid computation.
 
     Args:

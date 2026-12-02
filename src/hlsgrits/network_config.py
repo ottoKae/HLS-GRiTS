@@ -1,5 +1,5 @@
 """
-Network configuration for HLS-GRiTS-core.
+Network configuration for HLS-GRiTS.
 
 Handles SSL certificates, proxy settings, and session management for
 environments where direct HTTPS to NASA servers is restricted (corporate

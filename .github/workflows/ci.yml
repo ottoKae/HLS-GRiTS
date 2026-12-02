@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build wheel and sdist
+        run: |
+          python -m pip install hatchling
+          python -m hatchling build
+      - name: Install wheel
+        shell: bash
+        run: python -m pip install dist/*.whl pytest
+      - name: Check installed CLI
+        run: |
+          hlsgrits --version
+          hlsgrits --help
+      - name: Test installed package
+        run: python -m pytest tests --basetemp "${{ runner.temp }}/hls-grits-${{ github.run_id }}" -p no:cacheprovider -q
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: distributions
+          path: dist/*

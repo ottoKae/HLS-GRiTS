@@ -1,5 +1,5 @@
 """
-STAC Collection builder for HLS-GRiTS-core.
+STAC Collection builder for HLS-GRiTS.
 
 Generates a global collection.json that aggregates all STAC Items
 across all tiles and product types.

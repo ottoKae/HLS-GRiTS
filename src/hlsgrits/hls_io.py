@@ -1,7 +1,7 @@
 """
 HLS core I/O engine
 
-This module is the heart of HLS-GRiTS-core.  It provides the full pipeline for
+This module is the heart of HLS-GRiTS.  It provides the full pipeline for
 one MGRS tile × one calendar month:
 
     1. Stream Fmask for all granules (parallel)           → list of valid masks
@@ -16,7 +16,7 @@ Memory strategy: bands are processed ONE AT A TIME.  The maximum in-RAM
 footprint for 30 observations × 1 band × 3660² × 4 bytes ≈ 1.6 GB, which
 fits comfortably in 8 GB or more.  All bands are never held simultaneously.
 
-Zarr schema (matches S1-GRiTS-core for future xr.merge compatibility):
+Zarr schema (matches S1-GRiTS for future xr.merge compatibility):
     dimensions: (time, y, x)
     time dtype: datetime64[ns], value = YYYY-MM-01T00:00:00
     chunks: (1, 1024, 1024) by default
@@ -1029,7 +1029,7 @@ def _resample_fmask_to_s1_grid(
     """
     Pass-through Fmask from HLS (no resampling needed).
 
-    HLS native grid is already aligned with S1 grid, so we directly
+    This compatibility helper performs no reprojection; it directly
     return the input array. Function signature retained for compatibility.
 
     Args:
@@ -1071,7 +1071,7 @@ def _resample_band_to_s1_grid(
     """
     Pass-through spectral band from HLS (no resampling needed).
 
-    HLS native grid is already aligned with S1 grid, so we directly
+    This compatibility helper performs no reprojection; it directly
     return the input array. Function signature retained for compatibility.
 
     Args:
@@ -1122,7 +1122,7 @@ def build_hls_monthly_cog_and_zarr_tile(
     Steps:
         1. Acquire spatial metadata from S1 grid builder (for standardization)
         2. Stream Fmask for all granules in parallel → valid pixel masks
-           (No resampling: HLS grid is already aligned with S1 grid)
+           (No resampling is performed in this path)
         3. For each spectral band (one at a time to cap RAM):
            a. Stream band stack (one array per granule)
            b. Apply cloud mask (HLS and mask grids match, no resampling)
@@ -1132,10 +1132,9 @@ def build_hls_monthly_cog_and_zarr_tile(
         6. Write monthly COG
 
     Note:
-        HLS data is NOT resampled in this pipeline. Verification shows that
-        HLS native grid is pixel-perfect aligned with S1-GRiTS grid for all
-        MGRS tiles. S1 grid metadata is still computed to maintain standard
-        output conventions and ensure compatibility with S1-GRiTS products.
+        This pipeline does not resample source arrays. It retains S1-style
+        output grid metadata; compare actual CRS, transform and coordinates
+        before combining these products with another workflow's outputs.
 
     Args:
         tile_id: MGRS tile ID (e.g. '50SKE').
@@ -1211,7 +1210,7 @@ def build_hls_monthly_cog_and_zarr_tile(
 
         logger.info(
             "Using S1-aligned grid metadata for %s: %dx%d pixels, CRS=%s "
-            "(HLS native grid matches S1, no resampling needed)",
+            "(no resampling performed; check source grid compatibility)",
             tile_id, s1_width, s1_height, s1_crs
         )
     except Exception as e:

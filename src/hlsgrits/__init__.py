@@ -1,5 +1,5 @@
 """
-HLS-GRiTS-core
+HLS-GRiTS
 
 Monthly HLS (Harmonized Landsat Sentinel-2) composites as COG + Zarr per MGRS tile.
 Also supports single-scene downloads with per-scene STAC metadata.

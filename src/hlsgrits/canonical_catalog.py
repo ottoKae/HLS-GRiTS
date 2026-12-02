@@ -1,8 +1,8 @@
 """
-Canonical catalog schema for HLS-GRiTS-core.
+Canonical catalog schema for HLS-GRiTS.
 
 Defines the 34-column normalized parquet schema used for all catalog records
-(both scene-level and monthly composites). Adapted from the S1-GRiTS-core
+(both scene-level and monthly composites). Adapted from the S1-GRiTS
 canonical_catalog_schema.py pattern.
 
 ALL workflows must normalize their catalog records through

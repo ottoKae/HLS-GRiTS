@@ -17,7 +17,6 @@ pytest.importorskip("pyarrow")
 
 from hlsgrits.mgrs_tile_data import (  # noqa: E402
     get_tiles_for_wkt,
-    _get_tiles_for_wkt_bbox,
     _load_s1_mgrs_index,
 )
 
@@ -34,13 +33,11 @@ GUANGDONG_WKT = (
 )
 
 
-def test_polygon_method_does_not_over_include():
-    """True-polygon resolution must return no more tiles than the bbox method."""
-    new = get_tiles_for_wkt(THAILAND_WKT)
-    old = _get_tiles_for_wkt_bbox(THAILAND_WKT)
-    assert len(new) <= len(old)
-    # The legacy bbox method is known to over-include here.
-    assert len(new) < len(old)
+def test_thailand_wkt_resolves_to_expected_tiles():
+    """Lock the intersecting footprints without relying on the optional legacy LUT."""
+    assert get_tiles_for_wkt(THAILAND_WKT) == [
+        "47PNQ", "47PNR", "47PPQ", "47PPR", "47PQQ", "47PQR",
+    ]
 
 
 def test_resolved_tiles_are_in_correct_utm_zone():

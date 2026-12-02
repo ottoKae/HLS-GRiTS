@@ -1,5 +1,5 @@
 """
-CLI entry point for HLS-GRiTS-core
+CLI entry point for HLS-GRiTS
 
 Provides a professional CLI with subcommands:
     hlsgrits process          --config <yaml>
@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 from hlsgrits.logger_config import get_logger
+from hlsgrits.__version__ import __version__
 
 logger = get_logger(__name__)
 
@@ -700,7 +701,7 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(
         prog="hlsgrits",
-        description="HLS-GRiTS-core: Monthly HLS composite processor (COG + Zarr)",
+        description="HLS-GRiTS: Monthly HLS composite processor (COG + Zarr)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""\
 Examples:
@@ -709,6 +710,9 @@ Examples:
 
   # Download and process individual scenes from config
   hlsgrits process_scenes --config configs/hlsgrits_config_example_tiles.yaml
+
+  # Download scenes with eight physical band names
+  hlsgrits process_scenes_8bands --config configs/hlsgrits_config_8bands_tiles.yaml
 
   # Catalog management
   hlsgrits catalog rebuild  --output-dir ./output
@@ -726,7 +730,7 @@ Examples:
     )
 
     parser.add_argument(
-        "--version", action="version", version="hlsgrits 0.1.0"
+        "--version", action="version", version=f"hlsgrits {__version__}"
     )
 
     subparsers = parser.add_subparsers(dest="command", help="Available commands")

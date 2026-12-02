@@ -2,8 +2,8 @@
 MGRS tile geometry utilities
 
 Provides tile lookup functions for the MGRS (Military Grid Reference System) grid
-used by HLS products. Tile metadata is served from a pre-built parquet LUT bundled
-with the package. If the LUT is absent, a lightweight fallback using the `mgrs`
+used by HLS products. WKT queries use bundled land footprints; tile metadata can
+use an optional generated parquet LUT. Without that LUT, a fallback using `mgrs`
 and `pyproj` libraries is used to compute the required values on-the-fly.
 
 Parquet LUT columns:
@@ -37,7 +37,7 @@ HLS_PIXEL_SIZE_M: float = 30.0
 _LUT_PATH = Path(__file__).parent / "data" / "mgrs_grid.parquet"
 
 # Authoritative MGRS land grid with true tile polygons (EPSG:4326), shared with
-# S1-GRiTS-core. Used for accurate WKT-based tile detection. Columns:
+# S1-GRiTS. Used for accurate WKT-based tile detection. Columns:
 #   mgrs_tile_id, utm_epsg, utm_wkt, geometry (Polygon/MultiPolygon, WGS84)
 _S1_MGRS_PATH = Path(__file__).parent / "data" / "s1_mgrs.parquet"
 
@@ -298,7 +298,7 @@ def get_tiles_for_wkt(wkt_str: str) -> list[str]:
     real tile polygons in EPSG:4326. This is accurate because it intersects the
     actual (skewed) tile geometry rather than its lon/lat bounding box.
 
-    If the authoritative grid (or geopandas) is unavailable, falls back to the
+    If the authoritative grid (or pyarrow/shapely) is unavailable, falls back to the
     legacy bounding-box method over mgrs_grid.parquet, which over-includes tiles.
 
     Args:
@@ -342,8 +342,8 @@ def build_mgrs_lut(
     Build (or rebuild) the MGRS grid parquet LUT.
 
     This function can be used to generate the bundled parquet file from scratch
-    using the `mgrs` and `pyproj` libraries. It is normally called once after
-    package installation:
+    using the `mgrs` and `pyproj` libraries. This is optional and is not needed
+    for WKT queries against the bundled land footprints:
 
         python -c "from hlsgrits.mgrs_tile_data import build_mgrs_lut; build_mgrs_lut()"
 

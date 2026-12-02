@@ -4,7 +4,8 @@ HLS Fmask cloud masking module
 Provides functions to parse the HLS quality assurance (Fmask) band and generate
 per-pixel validity masks used during monthly compositing.
 
-Fmask v2.0 bit values (HLS v2.0 specification):
+The default configuration uses make_valid_mask_bitfield() for HLS v2.0.
+The legacy discrete mode uses these class labels with make_valid_mask():
     0   - Clear land
     1   - Water
     2   - Cloud shadow
@@ -13,8 +14,8 @@ Fmask v2.0 bit values (HLS v2.0 specification):
     5   - Adjacent to cloud / shadow
     255 - Fill (no data)
 
-The default valid pixel definition is flags {0, 1} (clear land + water).
-Snow/ice can be included by adding flag 3 to the valid_flags list if needed.
+Discrete mode keeps flags {0, 1} by default. Bitfield mode instead rejects
+bits 1, 2 and 3 (cloud, adjacent cloud and shadow) and always rejects fill.
 """
 
 from __future__ import annotations
@@ -163,7 +164,7 @@ def make_valid_mask_bitfield(
     Create valid-pixel mask using bitfield interpretation of HLS v2.0 Fmask.
 
     HLS v2.0 Fmask bit layout:
-        Bit 0 = Cirrus (reserved)
+        Bit 0 = Reserved, unused in HLS v2.0
         Bit 1 = Cloud
         Bit 2 = Adjacent to cloud/shadow
         Bit 3 = Cloud shadow

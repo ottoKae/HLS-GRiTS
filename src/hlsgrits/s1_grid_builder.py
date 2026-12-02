@@ -1,14 +1,8 @@
-"""
-S1-GRiTS grid builder for HLS alignment.
+"""Legacy S1-style grid construction, maintained independently in HLS-GRiTS.
 
-Copied from S1-GRiTS-core/src/s1grits/asf_output_writing.py (lines 208-255) on 2026-06-10.
-Source: S1-GRiTS-core commit [to be filled]
-
-AUTHORITATIVE GRID DEFINITION: This is the single source of truth for
-MGRS tile grid computation. DO NOT modify unless S1-GRiTS-core is also updated.
-
-This module replicates S1's WKT-based grid computation to ensure pixel-perfect
-alignment between HLS and S1 outputs for all MGRS tiles.
+Imported from S1-GRiTS asf_output_writing.py; the preserved import is HLS-GRiTS
+commit 38c2f6ab5e9ed6803d01aa76642e7a67c2921cfa. See docs/provenance.md.
+Matching this grid requires checking the actual product coordinates.
 """
 
 import logging
@@ -30,10 +24,10 @@ def build_s1_aligned_grid(
     align_pixels: bool = True,
 ) -> tuple:
     """
-    Build grid using S1-GRiTS methodology for pixel-perfect alignment.
+    Build a grid using the retained S1-GRiTS footprint projection method.
 
-    This is a direct copy of S1-GRiTS-core's _build_grid_from_mgrs_tile()
-    function to ensure HLS and S1 use identical grid computation.
+    Adapted from S1-GRiTS's _build_grid_from_mgrs_tile(); verify actual
+    product coordinates before combining outputs from different workflows.
 
     Args:
         mgrs_tile_id: MGRS tile identifier (e.g., '46SEG', '17MPV')
@@ -52,16 +46,16 @@ def build_s1_aligned_grid(
     Example:
         >>> transform, w, h, xs, ys, crs = build_s1_aligned_grid("46SEG")
         >>> print(f"Grid: {w}x{h}, CRS: {crs}")
-        Grid: 3666x3660, CRS: EPSG:32646
+        Grid: 3661x3661, CRS: EPSG:32646
         >>> print(f"Origin (UL): ({transform.c:.1f}, {transform.f:.1f})")
-        Origin (UL): (500000.0, 4209800.0)
+        Origin (UL): (499950.0, 4200000.0)
 
     Notes:
         - Works for ANY MGRS tile, not just specific test cases
         - WKT geometry is projected from EPSG:4326 to target UTM zone
         - Pixel alignment (floor/ceil) ensures boundaries align to resolution grid
         - Output dimensions are tile-dependent (NOT hardcoded to 3660x3660)
-        - This function MUST remain in sync with S1-GRiTS-core
+        - Source and maintenance policy are recorded in docs/provenance.md
 
     Raises:
         KeyError: If MGRS tile not found in s1_mgrs.parquet

@@ -1,8 +1,8 @@
-# HLS-GRiTS-core
+# HLS-GRiTS
 
-`hlsgrits` 是 HLS-GRiTS-core 的 Python 包，提供核心 API 与命令行工具。
+HLS-GRiTS 是可独立安装的 HLS 数据处理工具，支持逐景下载与逐月合成。Python 分发名为 `hls-grits`，导入名与命令均为 `hlsgrits`。
 
-NASA HLS（Harmonized Landsat Sentinel-2）数据融合了 Landsat 8/9 与 Sentinel-2A/2B 的地表反射率，时间分辨率高、覆盖范围广，但原始数据体量大、云污染严重，难以直接用于长时序分析。`HLS-GRiTS-core` 的目标是将这些光学数据自动处理为逐月云掩膜合成产品，以 COG + Zarr 格式按 MGRS 网格归档，直接服务于植被监测、土地覆盖分类与变化检测研究。
+NASA HLS（Harmonized Landsat Sentinel-2）数据融合了 Landsat 8/9 与 Sentinel-2A/2B 的地表反射率，时间分辨率高、覆盖范围广，但原始数据体量大、云污染严重，难以直接用于长时序分析。`HLS-GRiTS` 的目标是将这些光学数据自动处理为逐月云掩膜合成产品，以 COG + Zarr 格式按 MGRS 网格归档，直接服务于植被监测、土地覆盖分类与变化检测研究。
 
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 
@@ -19,10 +19,15 @@ NASA HLS（Harmonized Landsat Sentinel-2）数据融合了 Landsat 8/9 与 Senti
 ### 安装
 
 ```bash
-git clone https://github.com/your-org/HLS-GRiTS-core.git
-cd HLS-GRiTS-core
+git clone https://github.com/ottoKae/HLS-GRiTS.git
+cd HLS-GRiTS
 pip install -e .
+hlsgrits --version
 ```
+
+从旧版迁移时，先在使用的环境中运行 `python -m pip uninstall hls-grits-core`，再从新目录安装。重新安装可更新 editable 安装路径，已有输出数据无需改名。
+
+`mosaic` 另外需要系统 GDAL 工具 `gdalwarp`、`gdalbuildvrt`、`gdal_translate` 位于 PATH 中。基础下载与合成不要求这些命令行工具；Python 依赖由安装命令处理。
 
 ### 配置 NASA Earthdata 凭据
 
@@ -44,21 +49,23 @@ export EARTHDATA_PASSWORD=your_password
 machine urs.earthdata.nasa.gov login your_username password your_password
 ```
 
-### 初始化 MGRS 网格索引（仅需一次）
+### MGRS 网格索引
 
-WKT 模式需要本地 MGRS 网格索引文件。安装后运行一次：
-
-```bash
-python -c "from hlsgrits.mgrs_tile_data import build_mgrs_lut; build_mgrs_lut()"
-```
-
-如果使用 `manual_mgrs_tiles` 手动指定瓦片，可跳过此步骤。
+WKT 模式直接使用随包提供的 `s1_mgrs.parquet` 多边形索引，无需手工初始化。该文件与旧的可选 `mgrs_grid.parquet` 查找表不同，来源见 [网格来源说明](docs/provenance.md)。
 
 ### 运行
 
 ```bash
-hlsgrits process --config configs/hlsgrits_config_PNG.yaml
+hlsgrits process --config configs/hlsgrits_config_example_tiles.yaml
+
+# 逐景下载，使用 B02–B07 波段名
+hlsgrits process_scenes --config configs/hlsgrits_config_example_tiles.yaml
+
+# 逐景下载，使用 Coastal/Blue/Green/Red/NIR/SWIR1/SWIR2/Cirrus
+hlsgrits process_scenes_8bands --config configs/hlsgrits_config_8bands_tiles.yaml
 ```
+
+两个示例均选取单瓦片 46SEG、2024 年 6 月；输出路径相对于运行命令的当前目录。8 波段配置用于 `process_scenes_8bands`，月合成使用标准波段配置。
 
 ---
 
@@ -73,7 +80,7 @@ HLS 项目同时提供来自两套传感器的一致地表观测：
 
 ### 逻辑波段映射表
 
-两套传感器虽然观测的物理波长几乎相同，但**波段编号命名不一致**。`HLS-GRiTS-core` 在配置中统一使用 **L30 风格的逻辑波段名**（如 `B05` 表示 NIR），下载时自动将其解析为各产品的真实文件命名：
+两套传感器虽然观测的物理波长几乎相同，但**波段编号命名不一致**。`HLS-GRiTS` 在配置中统一使用 **L30 风格的逻辑波段名**（如 `B05` 表示 NIR），下载时自动将其解析为各产品的真实文件命名：
 
 | 逻辑名 | 波长 (μm) | L30 原生 | S30 原生 | 需要映射 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -136,12 +143,12 @@ processing:
 
 ## 输出产品
 
-`HLS-GRiTS-core` 生成**分析就绪（ARD）月度合成产品**，以 COG + Zarr 两种格式存储。
+`HLS-GRiTS` 生成**分析就绪（ARD）月度合成产品**，以 COG + Zarr 两种格式存储。
 
 | 格式 | 用途 | 路径示例 |
 | :--- | :--- | :--- |
-| **COG** | GIS 可视化、QGIS 加载 | `output/56LNL/cog/56LNL_HLS_Monthly_FUSED_2024-06.tif` |
-| **Zarr** | 科学分析、时序建模 | `output/56LNL/zarr/HLS_monthly.zarr` |
+| **COG** | GIS 可视化、QGIS 加载 | `output/46SEG/cog/46SEG_HLS_Monthly_FUSED_2024-06.tif` |
+| **Zarr** | 科学分析、时序建模 | `output/46SEG/zarr/HLS_monthly.zarr` |
 
 ### COG 波段组成（13 个波段）
 
@@ -165,9 +172,9 @@ processing:
 
 ```text
 output/
-├── 56LNL/
+├── 46SEG/
 │   ├── cog/
-│   │   ├── 56LNL_HLS_Monthly_FUSED_2024-06.tif
+│   │   ├── 46SEG_HLS_Monthly_FUSED_2024-06.tif
 │   │   └── ...
 │   └── zarr/
 │       └── HLS_monthly.zarr/
@@ -176,7 +183,7 @@ output/
 │           ├── valid_obs/  data_source/
 │           ├── time/  x/  y/
 │           └── .zattrs   (crs, transform, composite_method, ...)
-├── 56LNM/
+├── 46SFG/
 │   └── ...
 └── catalog.parquet
 ```
@@ -189,10 +196,8 @@ output/
 
 | 文件 | 说明 |
 | :--- | :--- |
-| `hlsgrits_config_PNG.yaml` | Papua New Guinea East New Britain 案例 |
-| `hlsgrits_config_example_wkt.yaml` | WKT 模式示例 |
-| `hlsgrits_config_example_tiles.yaml` | 手动瓦片列表示例 |
-| `hlsgrits_config_base_cn.yaml` | 完整参考配置（中文注释） |
+| `hlsgrits_config_example_tiles.yaml` | 月合成与标准波段逐景下载；含 WKT 切换说明 |
+| `hlsgrits_config_8bands_tiles.yaml` | 8 波段物理名称逐景下载 |
 
 ---
 
@@ -206,7 +211,7 @@ output/
 
 ```yaml
 roi:
-  wkt: "POLYGON ((155.2106 -6.3128, 154.7345 -5.9189, ...))"
+  wkt: "POLYGON((100.0 13.0,101.2 13.0,101.2 14.1,100.0 14.1,100.0 13.0))"
   search_cloud_cover_max: 70
 ```
 
@@ -217,8 +222,8 @@ roi:
 ```yaml
 roi:
   manual_mgrs_tiles:
-    - "56LNL"
-    - "56LNM"
+    - "46SEG"
+    - "46SFG"
   search_cloud_cover_max: 70
 ```
 
@@ -279,7 +284,8 @@ processing:
   products: [HLSL30, HLSS30]    # 使用 Landsat 8/9 + Sentinel-2（推荐两者都用）
   composite_method: "median"    # median（推荐）| mean | max_ndvi
   min_valid_pixels: 3           # 每像素最少有效观测数，不足则输出 NaN
-  cloud_mask_flags: [0, 1]      # Fmask 有效像素标志：0=晴空，1=水体
+  fmask_mode: "bitfield"
+  fmask_reject_bits: [1, 2, 3]  # 排除云、邻云与云阴影；任一位为 1 即拒绝
   spectral_bands: [B02, B03, B04, B05, B06, B07]
   indices: [NDVI, EVI, NDWI, NDBI, NBR]
   apply_scale_factor: true      # 将原始 int16 × 0.0001 转为反射率 [0,1]
@@ -298,17 +304,9 @@ processing:
 | `mean` | 数据质量高、观测数多时使用 | 低（逐波段处理） |
 | `max_ndvi` | 植被监测，选取 NDVI 最高的观测 | 高（需同时加载所有波段） |
 
-**Fmask 标志值参考：**
+**默认 Fmask 位掩膜：** `fmask_mode: bitfield` 将质量值按位解析，默认拒绝第 1、2、3 位（云、邻云、云阴影），始终排除填充值 255。第 0 位在 HLS V2.0 中保留但不使用，第 4 位为冰雪，第 5 位为水体，第 6–7 位为气溶胶等级。位定义见 [HLS V2.0 用户指南，表 9](https://lpdaac.usgs.gov/documents/1698/HLS_User_Guide_V2.pdf#page=22)；按研究需求设置拒绝位。
 
-| 值 | 含义 | 默认是否保留 |
-| :--- | :--- | :--- |
-| 0 | 晴空陆地 | 是 |
-| 1 | 水体 | 是 |
-| 2 | 云阴影 | 否 |
-| 3 | 冰雪 | 否 |
-| 4 | 云 | 否 |
-| 5 | 邻近云 | 否 |
-| 255 | 填充值 | 否（始终排除） |
+`cloud_mask_flags` 仅在兼容旧分类掩膜的 `fmask_mode: discrete` 下使用，不控制默认的 bitfield 筛选。
 
 ---
 
@@ -331,6 +329,10 @@ memory:
 | 命令 | 功能 |
 | :--- | :--- |
 | `hlsgrits process --config <yaml>` | 运行完整处理工作流 |
+| `hlsgrits process_scenes --config <yaml>` | 标准波段逐景下载 |
+| `hlsgrits process_scenes_8bands --config <yaml>` | 8 波段物理名称逐景下载 |
+| `hlsgrits scenes search --config <yaml> --tile <ID> --start <日期> --end <日期>` | 查询可用场景 |
+| `hlsgrits scenes catalog --tile <ID> --output-dir <dir>` | 查看逐景索引 |
 | `hlsgrits catalog rebuild --output-dir <dir>` | 从 COG 文件重建 catalog.parquet |
 | `hlsgrits catalog validate --output-dir <dir>` | 验证目录完整性 |
 | `hlsgrits catalog inspect --output-dir <dir>` | 查看所有瓦片覆盖汇总 |
@@ -343,7 +345,7 @@ memory:
 
 ```bash
 # 1. 处理
-hlsgrits process --config configs/hlsgrits_config_PNG.yaml
+hlsgrits process --config configs/hlsgrits_config_example_tiles.yaml
 
 # 2. 建立索引
 hlsgrits catalog rebuild  --output-dir ./output
@@ -355,10 +357,10 @@ hlsgrits catalog validate --output-dir ./output
 hlsgrits catalog inspect  --output-dir ./output
 
 # 5. 查看单个瓦片
-hlsgrits tile inspect --tile 56LNL --output-dir ./output
+hlsgrits tile inspect --tile 46SEG --output-dir ./output
 
 # 6. 创建镶嵌图
-hlsgrits mosaic --month 2021-06 --band NDVI \
+hlsgrits mosaic --month 2024-06 --band NDVI \
   --output-dir ./output --format COG
 ```
 
@@ -369,22 +371,24 @@ hlsgrits mosaic --month 2021-06 --band NDVI \
 ```python
 import xarray as xr
 
-ds = xr.open_zarr("output/56LNL/zarr/HLS_monthly.zarr")
+ds = xr.open_zarr("output/46SEG/zarr/HLS_monthly.zarr")
 print(ds)
-# Dimensions: (time: N, y: 3660, x: 3660)
+# Dimensions: (time: N, y: H, x: W)，以实际产品为准
 # Variables:  B02, B03, B04, B05, B06, B07, NDVI, EVI, NDWI, NDBI, NBR, valid_obs, data_source
 
 # 提取 2021 年 6 月的 NDVI
-ndvi = ds["NDVI"].sel(time="2021-06-01")
+ndvi = ds["NDVI"].sel(time="2024-06-01")
 ```
 
 ---
 
-## 与 S1-GRiTS-core 的关系
+## 与 S1-GRiTS 的关系
 
-HLS-GRiTS-core 与 S1-GRiTS-core 共享相同的输出结构（MGRS 网格 + COG + Zarr），两者产品可通过 `xr.merge()` 直接融合，用于光学-SAR 联合分析。
+HLS-GRiTS 独立安装和维护，不需要安装 S1-GRiTS。两者均按 MGRS 组织 COG/Zarr，但相同瓦片编号和 30 m 分辨率不足以证明逐像素对齐。
 
-| | S1-GRiTS-core | HLS-GRiTS-core |
+当前月合成使用本库保留的 S1 风格网格计算，逐景流程使用 HLS 网格及源影像信息。融合前须核对实际产品的 CRS、transform、shape 和完整 x/y 坐标，并明确时间对齐规则；网格不一致时先重投影/重采样。`xr.merge()` 本身不会完成地理重投影。网格来源和版本边界见 [provenance.md](docs/provenance.md)。
+
+| | S1-GRiTS | HLS-GRiTS |
 | :--- | :--- | :--- |
 | 数据源 | Sentinel-1 SAR | Landsat 8/9 + Sentinel-2 |
 | 数据接入 | ASF Direct S3 | NASA Earthdata HTTPS |
@@ -393,3 +397,19 @@ HLS-GRiTS-core 与 S1-GRiTS-core 共享相同的输出结构（MGRS 网格 + COG
 | 空间分辨率 | 30 m | 30 m |
 | 时间分辨率 | 月度 | 月度 |
 | Zarr 时间坐标 | `YYYY-MM-01T00:00:00` | `YYYY-MM-01T00:00:00` |
+
+## 开发与验证
+
+```bash
+python -m pip install -e ".[dev]"
+python -m pytest tests --basetemp .test-tmp/local -p no:cacheprovider
+```
+
+离线测试不需要 Earthdata 凭据。真实 HLS/S1 对齐测试仅在设置 `HLS_GRITS_TEST_HLS_ZARR` 和 `HLS_GRITS_TEST_S1_ZARR` 后运行；未提供产品时会明确跳过。
+
+```bash
+python -m pip install hatchling
+python -m hatchling build
+```
+
+正式发布从已提交内容构建 wheel/sdist，并检查版本、许可证和随包网格资产。CI 在 Linux 和 Windows 上从 wheel 安装并运行离线测试。版本变更见 [CHANGELOG.md](CHANGELOG.md)。

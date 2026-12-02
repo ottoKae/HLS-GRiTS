@@ -1,5 +1,5 @@
 """
-RGB preview image generator for HLS-GRiTS-core scenes and monthly composites.
+RGB preview image generator for HLS-GRiTS scenes and monthly composites.
 
 Generates PNG quicklooks for visual QC:
 - Scene previews from COG files

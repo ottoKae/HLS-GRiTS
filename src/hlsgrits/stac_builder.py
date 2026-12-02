@@ -1,5 +1,5 @@
 """
-STAC Item and Collection builder for HLS-GRiTS-core outputs.
+STAC Item and Collection builder for HLS-GRiTS outputs.
 
 Generates STAC 1.1.0 Item JSON files alongside COG/Zarr data products and
 maintains a STAC Collection JSON at the output root directory.

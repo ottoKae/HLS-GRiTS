@@ -1,5 +1,5 @@
 """
-Catalog consolidator for HLS-GRiTS-core.
+Catalog consolidator for HLS-GRiTS.
 
 Merges tile-level catalogs into a global catalog and validates consistency.
 """

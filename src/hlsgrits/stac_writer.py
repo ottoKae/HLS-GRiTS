@@ -1,5 +1,5 @@
 """
-STAC Item writer for HLS-GRiTS-core scenes and monthly composites.
+STAC Item writer for HLS-GRiTS scenes and monthly composites.
 
 Generates individual STAC 1.1.0 Item JSON files for:
 - Per-scene acquisitions: {tile}/scenes/{granule_id}.json
@@ -20,6 +20,7 @@ from typing import Any
 import pyproj
 
 from hlsgrits.logger_config import get_logger
+from hlsgrits.__version__ import __version__
 
 logger = get_logger(__name__)
 
@@ -194,7 +195,7 @@ def build_scene_stac_item(
         "hlsgrits:grid_mode": "s1_aligned",
         "hlsgrits:grid_reference": "S1-GRiTS",
         "processing:level": "L2",
-        "processing:software": {"hlsgrits": "0.1.0"},
+        "processing:software": {"hlsgrits": __version__},
         "cube:dimensions": {
             "x": {
                 "type": "spatial",
@@ -319,7 +320,7 @@ def build_monthly_stac_item(
         "hlsgrits:grid_mode": "s1_aligned",
         "hlsgrits:grid_reference": "S1-GRiTS",
         "processing:level": "L3",
-        "processing:software": {"hlsgrits": "0.1.0"},
+        "processing:software": {"hlsgrits": __version__},
         "cube:dimensions": {
             "x": {
                 "type": "spatial",

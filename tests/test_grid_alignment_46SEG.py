@@ -5,14 +5,11 @@ This test ensures that HLS outputs using S1-aligned grid
 match expected S1-GRiTS grid parameters for tile 46SEG.
 """
 
-import sys
+import os
 from pathlib import Path
 
 import pytest
 import numpy as np
-
-# Add HLS-GRiTS-core to path
-sys.path.insert(0, str(Path(__file__).parent.parent / "HLS-GRiTS-core" / "src"))
 
 from hlsgrits.s1_grid_builder import build_s1_aligned_grid
 
@@ -62,54 +59,33 @@ def test_46SEG_grid_parameters():
     print(f"  Resolution: {transform.a}m × {abs(transform.e)}m")
 
 
+@pytest.mark.integration
 def test_46SEG_against_S1_zarr():
     """
     Compare HLS and S1 Zarr outputs for 46SEG.
 
     This test requires both HLS and S1 Zarr files to exist.
-    Update paths as needed for your environment.
+    Set HLS_GRITS_TEST_HLS_ZARR and HLS_GRITS_TEST_S1_ZARR to supply products.
     """
-    # Update these paths to match your output directories
-    hls_path = Path("./output/HLS_scenes.zarr")
-    s1_path = Path("./output/s1grits_46SEG.zarr")
-
-    if not hls_path.exists():
-        pytest.skip(f"HLS Zarr not found: {hls_path}")
-
-    if not s1_path.exists():
-        pytest.skip(f"S1 Zarr not found: {s1_path}")
+    hls_input = os.environ.get("HLS_GRITS_TEST_HLS_ZARR")
+    s1_input = os.environ.get("HLS_GRITS_TEST_S1_ZARR")
+    if not hls_input or not s1_input:
+        pytest.skip("Set HLS_GRITS_TEST_HLS_ZARR and HLS_GRITS_TEST_S1_ZARR for integration")
+    hls_path = Path(hls_input)
+    s1_path = Path(s1_input)
 
     try:
         import xarray as xr
     except ImportError:
         pytest.skip("xarray not installed")
 
-    # Load Zarr stores
-    hls_ds = xr.open_zarr(hls_path)
-    s1_ds = xr.open_zarr(s1_path)
+    with xr.open_zarr(hls_path) as hls_ds, xr.open_zarr(s1_path) as s1_ds:
+        from pyproj import CRS
 
-    # Compare grids
-    hls_xs = hls_ds.x.values
-    hls_ys = hls_ds.y.values
-    s1_xs = s1_ds.x.values
-    s1_ys = s1_ds.y.values
-
-    dx = abs(hls_xs[0] - s1_xs[0])
-    dy = abs(hls_ys[0] - s1_ys[0])
-
-    assert dx < 15, f"X offset {dx:.2f}m exceeds 15m threshold"
-    assert dy < 15, f"Y offset {dy:.2f}m exceeds 15m threshold"
-
-    # Test xarray concat (no reprojection needed if aligned)
-    try:
-        stacked = xr.concat([s1_ds, hls_ds], dim="sensor")
-        assert stacked is not None, "xarray concat returned None"
-        print(f"✓ xarray stacking test passed: {stacked.dims}")
-    except Exception as e:
-        pytest.fail(f"xarray concat failed (misaligned grids?): {e}")
-
-    print(f"✓ 46SEG vs S1 Zarr test passed:")
-    print(f"  Offset: dx={dx:.3f}m, dy={dy:.3f}m")
+        assert CRS.from_user_input(hls_ds.attrs["crs"]) == CRS.from_user_input(s1_ds.attrs["crs"])
+        np.testing.assert_allclose(hls_ds.attrs["transform"], s1_ds.attrs["transform"], rtol=0, atol=1e-6)
+        np.testing.assert_allclose(hls_ds.x.values, s1_ds.x.values, rtol=0, atol=1e-6)
+        np.testing.assert_allclose(hls_ds.y.values, s1_ds.y.values, rtol=0, atol=1e-6)
 
 
 def test_generic_tiles():

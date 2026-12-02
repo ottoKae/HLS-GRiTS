@@ -1,11 +1,7 @@
-"""
-S1-GRiTS CRS utilities for HLS alignment.
+"""UTM CRS derivation retained from S1-GRiTS asf_io.py.
 
-Copied from S1-GRiTS-core/src/s1grits/asf_io.py (lines 65-95) on 2026-06-10.
-Source: S1-GRiTS-core commit [to be filled]
-
-DO NOT modify unless S1-GRiTS-core is also updated.
-This file is maintained in sync with S1-GRiTS-core to ensure pixel-perfect alignment.
+Preserved import: HLS-GRiTS commit 38c2f6ab5e9ed6803d01aa76642e7a67c2921cfa.
+Maintained independently here; see docs/provenance.md for source history.
 """
 
 import re
