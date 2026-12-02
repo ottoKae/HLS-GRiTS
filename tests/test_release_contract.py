@@ -44,7 +44,7 @@ def test_public_config(filename):
 
 
 def test_documented_configs_exist():
-    for path in [ROOT / "README.md", ROOT / "docs/cli_reference.md"]:
+    for path in [ROOT / "README.md", ROOT / "README.zh-CN.md", ROOT / "docs/cli_reference.md"]:
         filenames = re.findall(r"hlsgrits_config_[\w]+\.yaml", path.read_text(encoding="utf-8"))
         assert filenames
         for filename in filenames:

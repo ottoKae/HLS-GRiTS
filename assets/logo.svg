@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240"
+     role="img" aria-labelledby="title desc">
+  <title id="title">HLS-GRiTS</title>
+  <desc id="desc">Two orbital arcs in orange and teal meet a tiled optical archive
+    on a navy disc, representing Landsat and Sentinel-2 observations.</desc>
+  <defs>
+    <clipPath id="disc"><circle cx="120" cy="120" r="88"/></clipPath>
+  </defs>
+  <circle cx="120" cy="120" r="88" fill="#09275e"/>
+  <path d="M183 36a105 105 0 1 0 31 51" fill="none" stroke="#ff8300"
+        stroke-width="8" stroke-linecap="round"/>
+  <g clip-path="url(#disc)">
+    <path d="M24 151Q107 50 218 52" fill="none" stroke="#09275e" stroke-width="17"/>
+    <path d="M24 151Q107 50 218 52" fill="none" stroke="#ff970f" stroke-width="6"/>
+    <path d="M27 47Q136 51 216 157" fill="none" stroke="#09275e" stroke-width="17"/>
+    <path d="M27 47Q136 51 216 157" fill="none" stroke="#57c6ba" stroke-width="6"/>
+    <g stroke="#09275e" stroke-width="4">
+      <path d="M84 115h24v24H84z" fill="#ffc268"/>
+      <path d="M110 115h24v24h-24z" fill="#ffae3e"/>
+      <path d="M136 115h24v24h-24z" fill="#ff970f"/>
+      <path d="M84 141h24v24H84z" fill="#a8e2c7"/>
+      <path d="M110 141h24v24h-24z" fill="#7bd4bb"/>
+      <path d="M136 141h24v24h-24z" fill="#57c6ba"/>
+      <path d="M84 167h24v24H84z" fill="#73b5d2"/>
+      <path d="M110 167h24v24h-24z" fill="#4c9bc1"/>
+      <path d="M136 167h24v24h-24z" fill="#3885b1"/>
+    </g>
+  </g>
+  <circle cx="202" cy="54" r="11" fill="#ff8300" stroke="#fff" stroke-width="4"/>
+  <circle cx="39" cy="52" r="8" fill="#57c6ba" stroke="#fff" stroke-width="3"/>
+</svg>

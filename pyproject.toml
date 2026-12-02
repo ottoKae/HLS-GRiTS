@@ -99,7 +99,8 @@ packages = ["src/hlsgrits"]
 only-include = [
     "src/hlsgrits", "configs", "tests",
     "docs/cli_reference.md", "docs/provenance.md",
-    "README.md", "LICENSE", "CHANGELOG.md", "pyproject.toml",
+    "README.md", "README.zh-CN.md", "assets/logo.svg",
+    "LICENSE", "CHANGELOG.md", "pyproject.toml",
 ]
 
 [tool.pytest.ini_options]
