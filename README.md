@@ -1,358 +1,143 @@
+<p align="center"><img src="assets/logo.svg" width="224" height="189" alt="HLS-GRiTS"></p>
 <p align="center">
-  <img src="assets/logo.svg" width="224" height="189" alt="HLS-GRiTS: stacked optical tiles and a harmonized grid">
-</p>
-<p align="center">
-  <em>An HLS spatiotemporal data cube ready for direct agentic access.</em>
-  <br>
-  <em>30 m MGRS tiles with scene and monthly time series in COG and Zarr.</em>
+  <strong>Landsat and Sentinel-2 in one 30 m cube.</strong><br>
+  <em>Explore scenes and monthly changes locally.</em>
 </p>
 <p align="center"><strong>English</strong> | <a href="README.zh-CN.md" lang="zh-CN">简体中文</a></p>
 <p align="center">
-  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.12 or later"></a>
-  <a href="https://github.com/ottoKae/HLS-GRiTS/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/version-0.2.0-orange" alt="Version 0.2.0"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-237C73" alt="License: Apache-2.0"></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.12+"></a>
+  <a href="#quick-start"><img src="https://img.shields.io/badge/CLI-hlsgrits-FE7402" alt="hlsgrits CLI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-237C73" alt="Apache-2.0 software license"></a>
 </p>
 <p align="center">
-  <a href="https://github.com/ottoKae/HLS-GRiTS/actions/workflows/ci.yml"><img src="https://github.com/ottoKae/HLS-GRiTS/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI on main"></a>
-  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/Windows-0078D4" alt="Windows CI"></a>
-  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/Linux-FCC624?logo=linux&amp;logoColor=black" alt="Linux CI"></a>
+  <a href="https://hls.gsfc.nasa.gov/"><img src="https://img.shields.io/badge/HLS-L30%20%2B%20S30-042566" alt="HLS L30 + S30"></a>
+  <a href="#read-a-time-series"><img src="https://img.shields.io/badge/Output-COG%20%2B%20Zarr-6B51A3" alt="COG / Zarr"></a>
+  <a href="https://github.com/ottoKae/HLS-GRiTS/actions/workflows/ci.yml"><img src="https://github.com/ottoKae/HLS-GRiTS/actions/workflows/ci.yml/badge.svg?branch=main" alt="Windows and Linux CI on main"></a>
 </p>
+<p align="center"><a href="#ten-years-of-hls-in-california">California</a> · <a href="#quick-start">Start</a> · <a href="#build-and-check">Build</a> · <a href="#read-a-time-series">Read</a> · <a href="#documentation-and-citation">Docs</a></p>
 
 ---
 
-**HLS-GRiTS organizes NASA HLS (Harmonized Landsat Sentinel-2) observations into COG and Zarr time series by MGRS tile.** Use YAML configuration and CLI commands to download scenes, filter pixels with Fmask, build monthly composites, and calculate spectral indices; read the results in GIS or Python for vegetation, land-cover, and change analysis.
+🛰️ **[HLS-GRiTS](https://github.com/ottoKae/HLS-GRiTS)** organizes [NASA HLS](https://hls.gsfc.nasa.gov/) observations by MGRS tile and time for the [GRiTS Data Cubes](https://github.com/ottoKae#-grits-data-cubes) series. NASA harmonizes Landsat 8/9 (**L30**) and Sentinel-2 (**S30**) surface reflectance on a 30 m grid.
 
-The project installs and runs independently. The Python distribution is `hls-grits`; both the import name and CLI command are `hlsgrits`.
+🔎 Search NASA Earthdata by tile and date. Review the scene count before downloading.<br>
+📦 Keep individual scenes or use Fmask to build monthly composites. Open GeoTIFFs in GIS and read time series from Zarr.<br>
+💬 Run `hlsgrits` yourself or ask an agent with local terminal access to check the configuration and commands.
 
-> This documentation describes **0.2.0**. Start with the installation below; see the [CHANGELOG](CHANGELOG.md) for migration and version history. CI builds and runs offline tests on Windows and Linux with Python 3.12.
+## Ten years of HLS in California
 
-## Core features
+**How many dates does Landsat add to Sentinel-2?** In 2025 a 300 m square in Northern California had 99 usable Sentinel-2 dates and 54 Landsat dates. They shared 25 dates. Landsat added **29 days**, bringing the total to **128 distinct UTC dates**.
 
-- **Two time scales:** keep individual acquisitions or build monthly mean, median, or max-NDVI composites.
-- **Band mapping:** standard workflows use B02–B07; a dedicated scene workflow uses eight physical names: Coastal, Blue, Green, Red, NIR, SWIR1, SWIR2, and Cirrus.
-- **Quality and indices:** filter Fmask bits, calculate NDVI, EVI, NDWI, NDBI, and NBR, and record valid observations and sensor contributions in monthly products.
-- **Access and inspection:** COG for GIS, Zarr for time-series analysis, and Catalog/STAC for indexing and metadata inspection.
+<p align="center">
+  <a href="https://raw.githubusercontent.com/ottoKae/HLS-GRiTS/aeccae5e84981df9ed54d003c5299247e7dc29ea/assets/california-hls.png">
+    <picture>
+      <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/ottoKae/HLS-GRiTS/aeccae5e84981df9ed54d003c5299247e7dc29ea/assets/california-hls-mobile.png">
+      <img src="https://raw.githubusercontent.com/ottoKae/HLS-GRiTS/aeccae5e84981df9ed54d003c5299247e7dc29ea/assets/california-hls.png" alt="Landsat and Sentinel-2 cover 128 distinct days in 2025 at the white square. Four seasonal views share a stretch. The lower NDVI curve shows 115 of 120 months from 2016 through 2025." width="100%">
+    </picture>
+  </a>
+</p>
 
-## Data and legend
+The white square marks the sample in all four views. Cyan circles show L30 scenes and orange triangles show S30 scenes. The bars count **scenes** per month, including repeat visits on the same day. The white line shows the normalized difference vegetation index (NDVI) from monthly composites. **115 of 120 months** met the coverage rule. Gaps remain open.
 
-| Label | Meaning | Role in the workflow |
-| --- | --- | --- |
-| **L30** | HLS Landsat product | Landsat 8/9 optical observations at 30 m |
-| **S30** | HLS Sentinel-2 product | Optical observations at 30 m, harmonized with L30 |
-| **Fmask** | Pixel quality bitmask | Cloud, shadow, and other quality filtering |
-| **COG** | Cloud Optimized GeoTIFF | Raster inspection and GIS visualization |
-| **Zarr** | Chunked multidimensional array storage | Reading time and spatial subsets |
+<details>
+<summary>Reproduce the window, screening and monthly estimates</summary>
 
-The stacked tiles represent harmonized Landsat and Sentinel-2 observations; the common grid represents the tile-based time-series archive. The orange orbit and TS identify the GRiTS series.
+- **Source.** The example uses NASA HLS v2.0 [L30](https://developers.google.com/earth-engine/datasets/catalog/NASA_HLS_HLSL30_v002) and [S30](https://developers.google.com/earth-engine/datasets/catalog/NASA_HLS_HLSS30_v002) windows from Google Earth Engine, queried on 2026-12-28 UTC. We used HLS-GRiTS locally for Fmask screening, band compositing, NDVI and Zarr output. The standard CLI below uses Earthdata directly and requires no Earth Engine account.
+- **Location.** Start from the [NASA tutorial field](https://github.com/nasa/HLS-Data-Resources/blob/add514cdd9dc8d150a970ad235976e27102c10fe/data/Field_Boundary.geojson). The 128 × 128 pixel maps are centered at 579870 m E, 4417590 m N in EPSG:32610, on the 30 m grid of HLS tile `10TEK`. North is up. The central 10 × 10 pixels sample the landscape, which can include several land covers.
+- **Selection.** Filter `T10TEK_` image IDs from 2016-01-01 through 2025-12-31 by `CLOUD_COVERAGE ≤ 80%`. Of 1,701 scenes, 1,437 passed. Exclude Fmask fill (255) and bits 1, 2 and 3. Use finite, nonnegative red and near-infrared (NIR) pairs with a positive sum. Earth Engine supplies scaled reflectance as `B4` and `B5` (L30) or `B8A` (S30).
+- **Calculation.** Use `(NIR − red) / (NIR + red)` per pixel for each scene. Each month, pool all passing pixel pairs from both products, including same-day acquisitions. Require three pairs per pixel, take the median of each band separately, then compute NDVI. Report the spatial median for a scene or month only when at least 80 of 100 pixels qualify. This case adds a paired-band check to the standard workflow.
+- **Read the counts.** The ten-year sample contains 1,187 qualifying scenes on 1,049 dates. The monthly series skips April and October 2016, January and February 2017, and January 2018. The low S30 point on 2025-02-05 remains in the plot. Fmask flagged 64 pixels as water, which this screen permits.
+- **Display.** For January, April, July and October 2025, alternate L30 and S30. Choose the scene closest to the 18th with 0% reported tile cloud and all 100 sample pixels valid, breaking ties by earlier acquisition. Map NIR, red and green to RGB with fixed linear ranges of 0.02–0.42, 0.02–0.145 and 0.03–0.115. The maps show reflectance before pixel screening.
 
-**Choose a starting point:** [Install and run](#quick-start) · [Band mapping](#band-mapping) · [Outputs](#output-products) · [Configuration](#configuration) · [CLI](#cli-reference) · [Grid compatibility](#relationship-to-s1-grits)
+</details>
 
 ## Quick start
 
-### Requirements
-
-- Python ≥ 3.12.
-- 16 GB RAM; 32 GB or more recommended for larger workloads.
-- A free [NASA Earthdata account](https://urs.earthdata.nasa.gov).
-
-### Install
+Use Python 3.12 or later in a clean environment. Run the examples from the repository root. The installed command should print `hlsgrits 0.2.0`.
 
 ```bash
 git clone https://github.com/ottoKae/HLS-GRiTS.git
 cd HLS-GRiTS
-pip install -e .
+python -m pip install -e .
 hlsgrits --version
 ```
 
-When migrating from the former distribution, run `python -m pip uninstall hls-grits-core` in the environment you use, then install from the new directory. Reinstallation updates the editable-install path. Existing output data does not need renaming.
+Register for a free [NASA Earthdata Login](https://urs.earthdata.nasa.gov/). For search and download, set `EARTHDATA_USERNAME` and `EARTHDATA_PASSWORD` in your local environment or use a private `~/.netrc`. See [authentication options](docs/cli_reference.md#authentication). Keep credentials out of YAML, chat and Git.
 
-The `mosaic` command also requires `gdalwarp`, `gdalbuildvrt`, and `gdal_translate` on your system PATH. Scene downloads and monthly composites use the Python dependencies installed above.
-
-### Configure NASA Earthdata credentials
-
-Set environment variables in your shell:
-
-```powershell
-# PowerShell
-$env:EARTHDATA_USERNAME="your_username"
-$env:EARTHDATA_PASSWORD="your_password"
-```
+**Search first.** This separate [tutorial configuration](configs/hlsgrits_config_example_tiles.yaml) selects **46SEG in June 2024**. The command queries metadata only and prints a count plus up to 20 scenes. Set `--max-cloud 80` to match the YAML threshold.
 
 ```bash
-# Bash
-export EARTHDATA_USERNAME=your_username
-export EARTHDATA_PASSWORD=your_password
+hlsgrits scenes search --config configs/hlsgrits_config_example_tiles.yaml --tile 46SEG --start 2024-06-01 --end 2024-06-30 --max-cloud 80
 ```
 
-In Windows CMD, use `set EARTHDATA_USERNAME=your_username` and `set EARTHDATA_PASSWORD=your_password`.
+<details>
+<summary>Try a local agent without downloading imagery</summary>
 
-Alternatively, create `~/.netrc`:
+Give an agent access to the installed CLI and this checkout. No credentials are needed for this offline request.
 
-```text
-machine urs.earthdata.nasa.gov login your_username password your_password
-```
+> Read the standard example YAML and run `hlsgrits scenes search --help`. Report the tile, dates, products, cloud threshold and output folder. Show the search command and stop before any network request or file change.
 
-### MGRS grid index
+</details>
 
-WKT selection uses the bundled `s1_mgrs.parquet` polygon index, with no manual initialization. This differs from the older optional `mgrs_grid.parquet` lookup table. See [grid provenance](docs/provenance.md).
+## Build and check
 
-### Run
+**Monthly composites.** The next command downloads bands for the entire tile. Check available disk space and memory first. The example writes one monthly GeoTIFF under `output/46SEG/cog/` and appends to `output/46SEG/zarr/HLS_monthly.zarr`.
 
 ```bash
-# Monthly composites
 hlsgrits process --config configs/hlsgrits_config_example_tiles.yaml
+```
 
-# Scene downloads with B02–B07 names
+The default workflow excludes clouds, shadows, pixels adjacent to either, and fill values. It takes the monthly median of each band at pixels with at least three valid observations, then calculates NDVI, EVI, NDWI, NDBI and NBR.
+
+Open `46SEG_HLS_Monthly_FUSED_2024-06.tif` in GIS and view band 7 (NDVI). To check more months, see [catalog inspection](docs/cli_reference.md#monthly-catalog-and-tile-inspection). The optional `catalog rebuild` command replaces the root index.
+
+<details>
+<summary>Individual scenes, eight bands and repeat runs</summary>
+
+Use these alternatives when acquisition times matter. The standard scene configuration uses logical bands `B02`–`B07` and Fmask. Inspect the scene catalog separately from the monthly index.
+
+```bash
 hlsgrits process_scenes --config configs/hlsgrits_config_example_tiles.yaml
+hlsgrits scenes catalog --tile 46SEG --output-dir ./output
+```
 
-# Scene downloads with eight physical band names
+For Coastal, Blue, Green, Red, NIR, SWIR1, SWIR2 and Cirrus, use the [eight-band configuration](configs/hlsgrits_config_8bands_tiles.yaml). It writes under `output/8bands/`.
+
+```bash
 hlsgrits process_scenes_8bands --config configs/hlsgrits_config_8bands_tiles.yaml
 ```
 
-Both examples select tile **46SEG** in **June 2024** and use output paths relative to the current working directory. Use the eight-band configuration with `process_scenes_8bands`; monthly processing uses the standard configuration.
+Scene runs can skip entries marked complete with the requested bands. Monthly Zarr skips an existing month at write time, but downloads and GeoTIFF writes may run again. Use a fresh output directory when changing the grid or processing rules.
 
-## Band mapping
+</details>
 
-HLS brings together Landsat OLI observations (**L30**) and Sentinel-2 MSI observations (**S30**). Corresponding spectral channels have different native band numbers. Standard HLS-GRiTS workflows use **L30-style logical names** such as `B05` for NIR; the eight-band scene workflow uses the physical names below.
+## Read a time series
 
-| Physical name | L30 native band | S30 native band |
-| --- | --- | --- |
-| Coastal | B01 | B01 |
-| Blue | B02 | B02 |
-| Green | B03 | B03 |
-| Red | B04 | B04 |
-| NIR | B05 | **B8A** |
-| SWIR1 | B06 | **B11** |
-| SWIR2 | B07 | **B12** |
-| Cirrus | B09 | **B10** |
-
-The S30 NIR counterpart is **B8A**, whose narrower spectral response is closer to Landsat B05 than the broad B08 channel.
-
-### Standard workflow
-
-[`HLS_BAND_ALIAS`](src/hlsgrits/hls_search.py) maps `B05 → B8A`, `B06 → B11`, and `B07 → B12` for S30. L30 names pass through unchanged. Downloads resolve the native asset names before compositing and index calculation, so both sensors use the same logical names downstream.
-
-```yaml
-processing:
-  # Blue, Green, Red, NIR, SWIR1, SWIR2
-  spectral_bands: [B02, B03, B04, B05, B06, B07]
-```
-
-These six bands support all five built-in indices. Use `B05` for NIR in this configuration, rather than the S30-specific name `B8A`.
-
-### Eight-band scene workflow
-
-The separate [`BANDS_8_ALIAS`](src/hlsgrits/workflow_8bands.py) mapping adds Coastal and Cirrus and uses physical names. Select it with `process_scenes_8bands` and `configs/hlsgrits_config_8bands_tiles.yaml`. Coastal and Cirrus are not included in the standard monthly output.
-
-## Output products
-
-HLS-GRiTS produces quality-filtered scene and monthly products. The paths and band table below describe standard monthly output. Scene Zarr stores default to `HLS_scenes.zarr` and use acquisition timestamps.
-
-| Format | Use | Example path |
-| --- | --- | --- |
-| **COG** | GIS visualization, including QGIS | `output/46SEG/cog/46SEG_HLS_Monthly_FUSED_2024-06.tif` |
-| **Zarr** | Scientific analysis and time-series modeling | `output/46SEG/zarr/HLS_monthly.zarr` |
-
-### Monthly bands
-
-| Position | Name | Meaning |
-| --- | --- | --- |
-| 1 | `B02` | Blue reflectance |
-| 2 | `B03` | Green reflectance |
-| 3 | `B04` | Red reflectance |
-| 4 | `B05` | NIR reflectance: L30 B05 / S30 B8A |
-| 5 | `B06` | SWIR1 reflectance: L30 B06 / S30 B11 |
-| 6 | `B07` | SWIR2 reflectance: L30 B07 / S30 B12 |
-| 7 | `NDVI` | (NIR − Red) / (NIR + Red) |
-| 8 | `EVI` | Enhanced Vegetation Index |
-| 9 | `NDWI` | (Green − NIR) / (Green + NIR) |
-| 10 | `NDBI` | (SWIR1 − NIR) / (SWIR1 + NIR) |
-| 11 | `NBR` | (NIR − SWIR2) / (NIR + SWIR2) |
-| 12 | `valid_obs` | Count of valid observations |
-| 13 | `data_source` | Sensor contribution mask: 1 = L30, 2 = S30, 3 = both |
-
-The multiband COG stores all bands as `float32`. Zarr stores reflectance and indices as `float32`, and `valid_obs`/`data_source` as `uint8`. Reflectance scaling multiplies raw values by 0.0001; it does not clip them to [0, 1].
-
-```text
-output/
-├── 46SEG/
-│   ├── cog/
-│   │   └── 46SEG_HLS_Monthly_FUSED_2024-06.tif
-│   └── zarr/
-│       └── HLS_monthly.zarr/
-│           ├── B02/ B03/ B04/ B05/ B06/ B07/
-│           ├── NDVI/ EVI/ NDWI/ NDBI/ NBR/
-│           ├── valid_obs/ data_source/
-│           ├── time/ x/ y/
-│           └── .zattrs
-└── catalog.parquet
-```
-
-## Configuration
-
-Start from a complete file in `configs/` and edit the relevant sections:
-
-| File | Purpose |
-| --- | --- |
-| [`hlsgrits_config_example_tiles.yaml`](configs/hlsgrits_config_example_tiles.yaml) | Monthly composites and standard scene downloads; includes WKT guidance |
-| [`hlsgrits_config_8bands_tiles.yaml`](configs/hlsgrits_config_8bands_tiles.yaml) | Scene downloads with eight physical band names |
-
-### Spatial selection
-
-Use either a WKT polygon in **EPSG:4326** (longitude/latitude) to select intersecting MGRS tiles:
-
-```yaml
-roi:
-  wkt: "POLYGON((100.0 13.0,101.2 13.0,101.2 14.1,100.0 14.1,100.0 13.0))"
-  search_cloud_cover_max: 80
-```
-
-Or specify tile IDs directly:
-
-```yaml
-roi:
-  manual_mgrs_tiles: ["46SEG", "46SFG"]
-  search_cloud_cover_max: 80
-```
-
-Remove `manual_mgrs_tiles` when switching the example to WKT. `search_cloud_cover_max` is the scene-level cloud-cover threshold (0–100) used in CMR search. Pixel filtering is configured separately through Fmask.
-
-### Time selection
-
-Select years and optional months:
-
-```yaml
-time:
-  years: [2021, 2024]
-  months: [6, 7, 8]    # Omit to select all months
-```
-
-Or request the full archive through an end year:
-
-```yaml
-time:
-  full: 2026          # Starts at 2013-04; limited to completed months
-```
-
-Current and future months are skipped with a warning. For example, if the run date is 2026-04-14, `years: [2026], months: [3, 4, 5]` processes March and skips April and May. In `full` mode, the end date is clipped to the last fully completed month.
-
-### Processing
-
-```yaml
-processing:
-  products: [HLSL30, HLSS30]
-  composite_method: "median"    # median | mean | max_ndvi
-  min_valid_pixels: 3           # Minimum valid observations per pixel
-  fmask_mode: "bitfield"
-  fmask_reject_bits: [1, 2, 3]  # Cloud, adjacent to cloud, cloud shadow
-  spectral_bands: [B02, B03, B04, B05, B06, B07]
-  indices: [NDVI, EVI, NDWI, NDBI, NBR]
-  apply_scale_factor: true      # Raw reflectance values × 0.0001
-
-  zarr_time_fix:
-    enabled: true              # Sort the time dimension after updates
-    create_backup: true
-    backup_dir: null
-```
-
-Pixels with fewer than `min_valid_pixels` observations are set to NaN in the composite.
-
-| Method | Use | Memory behavior |
-| --- | --- | --- |
-| `median` | Robust to residual cloud/shadow outliers | Processes one band at a time |
-| `mean` | Averaging well-filtered observations | Processes one band at a time |
-| `max_ndvi` | Selects the acquisition with the highest NDVI | Loads all bands together; uses more memory |
-
-**Fmask defaults:** `bitfield` mode rejects bits **1, 2, and 3** (cloud, adjacent to cloud, and cloud shadow) and always excludes fill value 255. In HLS V2.0, bit 0 is reserved and unused, bit 4 indicates snow/ice, bit 5 water, and bits 6–7 aerosol level. Choose rejection bits for your application; see [Table 9 of the HLS V2.0 User Guide](https://lpdaac.usgs.gov/documents/1698/HLS_User_Guide_V2.pdf#page=22).
-
-`cloud_mask_flags` applies only to the legacy `fmask_mode: discrete`; it does not control bitfield filtering.
-
-### Parallelism and memory
-
-The shipped examples use one worker. Increase concurrency to suit available memory:
-
-```yaml
-parallel:
-  enabled: true
-  max_workers: 2
-
-memory:
-  max_memory_gb: "auto"      # Automatic detection or a numeric limit in GB
-  batch_strategy: "auto"    # auto | yearly | quarterly | monthly
-```
-
-## CLI reference
-
-| Command | Purpose |
-| --- | --- |
-| `hlsgrits process --config <yaml>` | Build monthly products |
-| `hlsgrits process_scenes --config <yaml>` | Download standard-band scenes |
-| `hlsgrits process_scenes_8bands --config <yaml>` | Download scenes with eight physical band names |
-| `hlsgrits scenes search --config <yaml> --tile <ID> --start <date> --end <date>` | Search available scenes |
-| `hlsgrits scenes catalog --tile <ID> --output-dir <dir>` | Inspect the scene index |
-| `hlsgrits catalog rebuild --output-dir <dir>` | Rebuild catalog.parquet from COG files |
-| `hlsgrits catalog validate --output-dir <dir>` | Validate catalog integrity |
-| `hlsgrits catalog inspect --output-dir <dir>` | Summarize tile coverage |
-| `hlsgrits tile inspect --tile <ID> --output-dir <dir>` | Inspect one tile's time coverage |
-| `hlsgrits mosaic --month <YYYY-MM> --band <BAND> --output-dir <dir>` | Mosaic neighboring tiles |
-
-See [the CLI reference](docs/cli_reference.md) for full parameters.
-
-```bash
-hlsgrits process --config configs/hlsgrits_config_example_tiles.yaml
-hlsgrits catalog rebuild --output-dir ./output
-hlsgrits catalog validate --output-dir ./output
-hlsgrits catalog inspect --output-dir ./output
-hlsgrits tile inspect --tile 46SEG --output-dir ./output
-hlsgrits mosaic --month 2024-06 --band NDVI --output-dir ./output --format COG
-```
-
-## Read Zarr with xarray
+After a successful monthly run, read the central 10 × 10 pixels of **46SEG**. This example prints each stored month, its finite pixel count and the median NDVI. A month with fewer than 80 finite values returns `NaN`. Add more months to `time.months` to extend the series.
 
 ```python
-import xarray as xr
+import numpy as np
+import zarr
 
-ds = xr.open_zarr("output/46SEG/zarr/HLS_monthly.zarr")
-print(ds)
-# Dimensions: (time: N, y: H, x: W); inspect the actual product
-# Variables: B02–B07, NDVI, EVI, NDWI, NDBI, NBR, valid_obs, data_source
+cube = zarr.open_group("output/46SEG/zarr/HLS_monthly.zarr", mode="r")
+months = cube["time"][:].astype("datetime64[ns]").astype("datetime64[M]")
+ndvi = cube["NDVI"]
+_, ny, nx = ndvi.shape
+y, x = ny // 2, nx // 2
+print(cube.attrs["crs"], ndvi.shape)
 
-ndvi = ds["NDVI"].sel(time="2024-06-01")
+for i, month in enumerate(months):
+    patch = ndvi[i, y-5:y+5, x-5:x+5]
+    good = patch[np.isfinite(patch)]
+    value = np.median(good) if good.size >= 80 else np.nan
+    print(month, good.size, value)
 ```
 
-## Relationship to S1-GRiTS
+The monthly arrays use `(time, y, x)`. With the default median method, `valid_obs` counts observations for the first available band, usually `B02`. It cannot establish paired red and NIR support. `data_source` records which sensors passed Fmask at each pixel (1 for L30, 2 for S30, 3 for both). See [Zarr and xarray](docs/cli_reference.md#reading-monthly-zarr) for a labeled subset.
 
-HLS-GRiTS installs independently and does not require [S1-GRiTS](https://github.com/ottoKae/S1-GRiTS). Both organize products by MGRS tile. A shared tile ID and 30 m resolution alone do not establish pixel alignment.
+## Documentation and citation
 
-Monthly processing currently uses the S1-style grid calculation retained in this repository; scene workflows use HLS grids and source-image metadata. Before fusion, compare the actual **CRS, transform, shape, and full x/y coordinates**, and define the temporal alignment. Reproject or resample incompatible grids first; `xr.merge()` does not perform geographic reprojection. See [grid provenance and version boundaries](docs/provenance.md).
+- [CLI, configuration and band mapping](docs/cli_reference.md) · [Grid compatibility with S1-GRiTS](docs/provenance.md)
+- [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Version 0.2.0](https://github.com/ottoKae/HLS-GRiTS/releases/tag/v0.2.0)
 
-| | S1-GRiTS | HLS-GRiTS |
-| --- | --- | --- |
-| Observations | Sentinel-1 SAR | Landsat 8/9 + Sentinel-2 optical |
-| Data access | ASF | NASA Earthdata |
-| Processing options | Depend on S1 version and configuration | Fmask filtering; mean / median / max-NDVI |
-| Monthly timestamps | Inspect the actual product | `YYYY-MM-01T00:00:00` |
-
-## Development and validation
-
-See [contribution and publication boundaries](CONTRIBUTING.md) before sharing code, configuration, or diagnostic output.
-
-```bash
-python -m pip install -e ".[dev]"
-python -m pytest tests --basetemp .test-tmp/local -p no:cacheprovider
-```
-
-Offline tests do not require Earthdata credentials. The real HLS/S1 alignment test runs only when `HLS_GRITS_TEST_HLS_ZARR` and `HLS_GRITS_TEST_S1_ZARR` point to local products; otherwise it is explicitly skipped.
-
-```bash
-python -m pip install hatchling
-python -m hatchling build
-```
-
-Build releases from committed source and check version, license, and bundled grid assets. CI installs the wheel and runs offline tests on Linux and Windows.
-
-## Documentation and license
-
-[CLI parameters](docs/cli_reference.md) · [Grid provenance](docs/provenance.md) · [Changelog](CHANGELOG.md) · [Releases](https://github.com/ottoKae/HLS-GRiTS/releases) · [Issues](https://github.com/ottoKae/HLS-GRiTS/issues)
-
-HLS-GRiTS is licensed under [Apache-2.0](LICENSE). When using it in a paper or analysis, record the software version, configuration, and HLS product version.
+[Apache-2.0](LICENSE) covers the software. Cite the [NASA HLS products](docs/cli_reference.md#data-citation) you use separately and record the software version, configuration and acquisition dates.

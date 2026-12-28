@@ -3,7 +3,7 @@
 ## Public content / 可公开内容
 
 Keep reusable source code, tests with synthetic inputs, portable example
-configurations, the logo, license, and these user-facing documents:
+configurations, the logo, the license, reviewed static figures and these user-facing documents:
 
 | Document | Purpose / 用途 |
 | --- | --- |
@@ -17,8 +17,15 @@ configurations, the logo, license, and these user-facing documents:
 Technical documentation on a feature branch should describe that branch's
 implementation. Keep license notices and source attribution intact.
 
-公开内容包括可复用代码、合成输入测试、可移植示例、标志、许可证及上表文档。
+公开内容包括可复用代码、合成输入测试、可移植示例、标志、许可证、经审核的静态图和上表文档。
 功能分支的技术文档应与该分支实现一致；保留许可证和来源说明。
+
+For figures based on public data, document the source, study window and
+quality rules. Publish only the approved rendered images and their captions.
+Keep source rasters, extracted arrays and processing logs private.
+
+使用公开数据制图时，请注明数据来源、时空范围和质控规则。仅发布获准展示的成图和说明，
+原始栅格、提取数组和计算日志保留在本地。
 
 ## Private material / 内部资料
 
