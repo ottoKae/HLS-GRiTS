@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
@@ -8,7 +8,8 @@ dynamic = ["version"]
 description = "HLS scene downloads and monthly composites as COG + Zarr per MGRS tile"
 readme = "README.md"
 requires-python = ">=3.12"
-license = "Apache-2.0"
+license = "LicenseRef-GRiTS-Noncommercial-1.0"
+license-files = ["LICENSE"]
 authors = [
     {name = "ottoKae"},
 ]

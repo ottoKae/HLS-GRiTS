@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.12+"></a>
   <a href="#quick-start"><img src="https://img.shields.io/badge/CLI-hlsgrits-FE7402" alt="hlsgrits CLI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-237C73" alt="Apache-2.0 software license"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GRiTS%20NC%201.0-226476" alt="GRiTS Noncommercial Software License 1.0"></a>
 </p>
 <p align="center">
   <a href="https://hls.gsfc.nasa.gov/"><img src="https://img.shields.io/badge/HLS-L30%20%2B%20S30-042566" alt="HLS L30 + S30"></a>
@@ -53,7 +53,7 @@ The white square marks the sample in all four views. Cyan circles show L30 scene
 
 ## Quick start
 
-Use Python 3.12 or later in a clean environment. Run the examples from the repository root. The installed command should print `hlsgrits 0.2.0`.
+Use Python 3.12 or later in a clean environment. Run the examples from the repository root. The installed command should print `hlsgrits 0.2.1`.
 
 ```bash
 git clone https://github.com/ottoKae/HLS-GRiTS.git
@@ -137,7 +137,9 @@ The monthly arrays use `(time, y, x)`. With the default median method, `valid_ob
 
 ## Documentation and citation
 
-- [CLI, configuration and band mapping](docs/cli_reference.md) · [Grid compatibility with S1-GRiTS](docs/provenance.md)
-- [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Version 0.2.0](https://github.com/ottoKae/HLS-GRiTS/releases/tag/v0.2.0)
+**[GRiTS Noncommercial Software License 1.0](LICENSE)**　Starting with `0.2.1`, project-owned code is free for noncommercial research, teaching and personal projects. **Commercial use and paid delivery are prohibited**, including paid client work by universities, internal business use and paid APIs. Earlier versions and third-party materials retain their original terms.
 
-[Apache-2.0](LICENSE) covers the software. Cite the [NASA HLS products](docs/cli_reference.md#data-citation) you use separately and record the software version, configuration and acquisition dates.
+- [CLI, configuration and band mapping](docs/cli_reference.md) · [Grid compatibility with S1-GRiTS](docs/provenance.md)
+- [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Previous release 0.2.0](https://github.com/ottoKae/HLS-GRiTS/releases/tag/v0.2.0)
+
+Cite the [NASA HLS products](docs/cli_reference.md#data-citation) you use separately and record the software version, configuration and acquisition dates.

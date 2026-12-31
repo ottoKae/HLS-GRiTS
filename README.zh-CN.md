@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.12+"></a>
   <a href="#快速开始"><img src="https://img.shields.io/badge/CLI-hlsgrits-FE7402" alt="hlsgrits CLI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-237C73" alt="Apache-2.0 软件许可"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GRiTS%20NC%201.0-226476" alt="GRiTS 非商业软件许可 1.0"></a>
 </p>
 <p align="center">
   <a href="https://hls.gsfc.nasa.gov/"><img src="https://img.shields.io/badge/HLS-L30%20%2B%20S30-042566" alt="HLS L30 + S30"></a>
@@ -53,7 +53,7 @@
 
 ## 快速开始
 
-建议在独立的 Python 3.12 或更高版本环境中安装。从仓库根目录运行示例，版本命令应显示 `hlsgrits 0.2.0`。
+建议在独立的 Python 3.12 或更高版本环境中安装。从仓库根目录运行示例，版本命令应显示 `hlsgrits 0.2.1`。
 
 ```bash
 git clone https://github.com/ottoKae/HLS-GRiTS.git
@@ -137,7 +137,9 @@ for i, month in enumerate(months):
 
 ## 文档与引用
 
-- [命令、配置与波段映射](docs/cli_reference.md) · [与 S1-GRiTS 的网格兼容性](docs/provenance.md)
-- [更新记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [版本 0.2.0](https://github.com/ottoKae/HLS-GRiTS/releases/tag/v0.2.0)
+**[GRiTS 非商业软件许可 1.0](LICENSE)**　自有代码从本版（`0.2.1`）起免费用于非商业科研、教学和个人项目。**禁止商用及有偿交付**，包括高校承接的有偿委托项目、企业内部商业运营和收费 API。旧版及第三方材料保留原有条款。
 
-软件采用 [Apache-2.0 许可](LICENSE)。请单独引用所用的 [NASA HLS 产品](docs/cli_reference.md#data-citation)，并记录软件版本、处理配置和影像日期。
+- [命令、配置与波段映射](docs/cli_reference.md) · [与 S1-GRiTS 的网格兼容性](docs/provenance.md)
+- [更新记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [旧版 0.2.0](https://github.com/ottoKae/HLS-GRiTS/releases/tag/v0.2.0)
+
+请单独引用所用的 [NASA HLS 产品](docs/cli_reference.md#data-citation)，并记录软件版本、处理配置和影像日期。
