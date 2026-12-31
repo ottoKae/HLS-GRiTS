@@ -18,7 +18,7 @@
 
 ---
 
-🛰️ **[HLS-GRiTS](https://github.com/ottoKae/HLS-GRiTS)** organizes [NASA HLS](https://hls.gsfc.nasa.gov/) observations by MGRS tile and time for the [GRiTS Data Cubes](https://github.com/ottoKae/GRiTS-Resolver) series. NASA harmonizes Landsat 8/9 (**L30**) and Sentinel-2 (**S30**) surface reflectance on a 30 m grid.
+🛰️ **[HLS-GRiTS](https://github.com/ottoKae/HLS-GRiTS)** organizes [NASA HLS](https://hls.gsfc.nasa.gov/) observations by MGRS tile and time for the [GRiTS Data Cubes](https://github.com/ottoKae/GRiTS_Data_Cubes_Agent) series. NASA harmonizes Landsat 8/9 (**L30**) and Sentinel-2 (**S30**) surface reflectance on a 30 m grid.
 
 🔎 Search NASA Earthdata by tile and date. Review the scene count before downloading.<br>
 📦 Keep individual scenes or use Fmask to build monthly composites. Open GeoTIFFs in GIS and read time series from Zarr.<br>

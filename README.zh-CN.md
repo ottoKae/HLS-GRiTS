@@ -18,7 +18,7 @@
 
 ---
 
-🛰️ **[HLS-GRiTS](https://github.com/ottoKae/HLS-GRiTS)** 按 MGRS 瓦片和时间组织 [NASA HLS](https://hls.gsfc.nasa.gov/) 观测，是 [GRiTS Data Cubes](https://github.com/ottoKae/GRiTS-Resolver/blob/main/README.zh-CN.md) 系列的光学遥感建库工具。NASA 将 Landsat 8/9（**L30**）与 Sentinel-2（**S30**）的地表反射率协调到 30 米网格。
+🛰️ **[HLS-GRiTS](https://github.com/ottoKae/HLS-GRiTS)** 按 MGRS 瓦片和时间组织 [NASA HLS](https://hls.gsfc.nasa.gov/) 观测，是 [GRiTS Data Cubes](https://github.com/ottoKae/GRiTS_Data_Cubes_Agent/blob/main/README.zh-CN.md) 系列的光学遥感建库工具。NASA 将 Landsat 8/9（**L30**）与 Sentinel-2（**S30**）的地表反射率协调到 30 米网格。
 
 🔎 按瓦片和日期检索 NASA Earthdata，先查景数，再决定下载范围。<br>
 📦 可保留逐景影像，也可用 Fmask 筛选像元后按月合成。在 GIS 中查看 GeoTIFF，从 Zarr 读取时序。<br>
