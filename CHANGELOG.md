@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Apply the [GRiTS Noncommercial Software License 1.0](LICENSE) to project-owned
+  code starting with `0.2.1`. Commercial use and paid delivery are
+  prohibited. Prior grants and third-party terms remain in force.
+
 ## 0.2.0
 
 - Publish under the HLS-GRiTS repository and `hls-grits` distribution names;

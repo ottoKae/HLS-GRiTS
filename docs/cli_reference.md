@@ -2,7 +2,7 @@
 
 [English quick start](../README.md#quick-start) · [中文快速开始](../README.zh-CN.md#快速开始) · [Configuration](#configuration) · [Band mapping](#band-mapping) · [Monthly arrays](#reading-monthly-zarr) · [Mosaics](#mosaics)
 
-NASA’s Harmonized Landsat Sentinel-2 (HLS) products supply the source observations. Use this guide for the **0.2.0** command line.
+NASA’s Harmonized Landsat Sentinel-2 (HLS) products supply the source observations. Use this guide for the **0.2.1** command line.
 
 ## Installation
 
@@ -146,7 +146,7 @@ The monthly Cloud Optimized GeoTIFF (COG) stores 13 `float32` bands. A missing s
 
 The root attributes include `tile_id`, `crs`, `transform`, `grid_id` and `composite_method`. Arrays use `(time, y, x)`, with pixel-center coordinates in UTM meters. Each stored time is an integer number of nanoseconds since 1970-01-01, representing the first day of the composite month. Reflectance and indices use `float32`. Counts and source flags use `uint8`, with zero meaningful for both.
 
-HLS-GRiTS 0.2.0 writes `_ARRAY_DIMENSIONS` attributes on monthly arrays. Some xarray and Zarr v3 combinations require the separate `dimension_names` metadata for `xr.open_zarr`. The following read-only example loads just a 10 × 10 window and supplies its dimensions explicitly. It keeps the original count and source flag values.
+HLS-GRiTS 0.2.1 writes `_ARRAY_DIMENSIONS` attributes on monthly arrays. Some xarray and Zarr v3 combinations require the separate `dimension_names` metadata for `xr.open_zarr`. The following read-only example loads just a 10 × 10 window and supplies its dimensions explicitly. It keeps the original count and source flag values.
 
 ```python
 import xarray as xr
